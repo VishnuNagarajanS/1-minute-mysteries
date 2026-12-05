@@ -8,13 +8,13 @@ const arr = (x, max = 90) => (Array.isArray(x) ? x.map((s) => clip(s, 80)).filte
 
 const QUIZ_SPECS = {
   songs: {
-    desc: "Tamil song titles or famous lines translated into SIMPLE, natural, everyday English (use clear everyday words—NO hard academic vocabulary, NO awkward broken English, and avoid leaving English title loanwords or character names inside the clue).",
+    desc: "Tamil song titles or famous verified lines translated WORD-FOR-WORD into SIMPLE, natural everyday English. STRICT RULE: NEVER invent, pad, or make up lines/metaphors that are NOT actually sung in the real Tamil song! Quote the exact real lyric line in note (`Line: '...'`), and avoid leaving English title loanwords or character names inside `lit`.",
     tiers: {
-      Easy: "Hit Tamil song hooks in simple literal English (e.g. 'Nenjukkul Peidhidum' → 'Heavy rain pouring right inside my heart').",
-      Moderate: "Meaningful literal English of iconic opening lines without obvious giveaways (e.g. 'Vaseegara' → 'Charmer, just sleeping peacefully in your golden lap would be enough for me').",
-      Hard: "Famous middle-verse (charanam) lines or poetic lyrics rendered in simple literal English (e.g. 'Munbe Vaa' → 'Come as flesh, come as life—let us blossom flower by flower!').",
+      Easy: "Hit Tamil song hooks in faithful simple literal English (e.g. 'Thangamey' → 'Oh my precious gold, it's ONLY you I came looking for!'; 'Nenjukkul Peidhidum' → 'Heavy rain pouring inside my chest—a lotus flower sinking deep in the water!').",
+      Moderate: "Faithful literal English of real opening/pallavi lines without invented filler (e.g. 'Andhi Mazhai Pozhigiradhu' → 'Evening rain is pouring down—inside every single drop, your face appears!').",
+      Hard: "Famous real middle-verse (charanam) lines translated faithfully in simple everyday English (e.g. 'Suttum Vizhi Chudare' → 'With your photo inside my shirt pocket gently touching and rubbing against me, my heart catches fire!').",
     },
-    schema: '{"items":[{"song":"Exact song name","movie":"Film name","year":2006,"music":"Composer","lit":"Natural simple literal English clue","note":"Brief word-by-word explanation"}]}',
+    schema: '{"items":[{"song":"Exact song name","movie":"Film name","year":2006,"music":"Composer","lit":"Faithful simple literal English of the real lyric line","note":"Line: \'Exact verified Tamil/Tanglish lyric line\'"}]}',
   },
   emoji: {
     desc: "Real Tamil feature films represented by EXACTLY 4 distinct emojis that trace actual plot points, character jobs, props, or twists cleanly—zero random ambiguous emojis.",
@@ -26,13 +26,13 @@ const QUIZ_SPECS = {
     schema: '{"items":[{"e":"4 emojis","m":"Tamil film name","why":"1 sentence explaining all 4 emojis"}]}',
   },
   dialogues: {
-    desc: "Famous Tamil film COMEDY dialogues (Vadivelu, Goundamani-Senthil, Vivek, Santhanam, Yogi Babu, Crazy Mohan/Kamal) translated into SIMPLE, everyday literal English that regular Tamil movie fans easily understand—NEVER use stiff legal/dictionary/SAT words like 'desist', 'aerating', or 'countenance'!",
+    desc: "Authentic, widely famous verbatim Tamil film COMEDY dialogues (Vadivelu, Goundamani-Senthil, Vivek, Santhanam, Yogi Babu, Crazy Mohan/Kamal) translated faithfully WORD-FOR-WORD into SIMPLE everyday literal English—NEVER invent fake dialogues or add imaginary extra words not spoken in Tamil, and NEVER use stiff legal/dictionary words like 'desist' or 'countenance'!",
     tiers: {
-      Easy: "Everyday viral Tamil comedy punchlines in direct simple literal English (e.g. 'No need to pull out any nails!' → 'Aaniye pudunga vendaam' from Friends; 'It will come... but it won't come!' → 'Varum aana varaadhu').",
-      Moderate: "Funny literal Tamil idioms or longer comedy setups in plain English (e.g. 'Brother-in-law, he has planted the wooden wedge!' → 'Maappu, vachitaan da aappu!').",
-      Hard: "Deeper cut Tamil comedy lines & wordplay in plain conversational English so normal fans think before shouting the Tamil line (e.g. 'My crispy fried savoury snack just got away!' → 'Vada pochey!').",
+      Easy: "Iconic viral Tamil comedy punchlines in direct simple literal English (e.g. 'No need to pull out any nails!' → 'Aaniye pudunga vendaam' from Friends; 'It will come... but it won't come!' → 'Varum aana varaadhu').",
+      Moderate: "Funny literal Tamil idioms or longer comedy lines in plain English (e.g. 'Brother-in-law, he has planted the wooden wedge!' → 'Maappu, vachitaan da aappu!').",
+      Hard: "Famous verbatim Tamil comedy cuts & wordplay in plain conversational English so regular fans pause before smiling (e.g. 'We booked a whole tempo van and kidnapped them—at least check our effort and pay fairly, sir!' → 'Tempo-laam vachu kadathirukkom...').",
     },
-    schema: '{"items":[{"lit":"Simple literal English","ta":"Original Tamil/Tanglish dialogue","movie":"Film (Year)","who":"Actor / character context"}]}',
+    schema: '{"items":[{"lit":"Faithful simple literal English","ta":"Exact real Tamil/Tanglish dialogue","movie":"Verified Film (Year)","who":"Actor / character context"}]}',
   },
   plots: {
     desc: "Witty, dry, 'Badly Explained' 1-sentence Tamil movie plots. STRICTLY FORBIDDEN: character names, title words, actor names, or obvious cliché spoilers.",
