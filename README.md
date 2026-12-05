@@ -18,7 +18,7 @@ Then open http://localhost:5173. No install, no build step, no dependencies.
 - 60-second countdown ring with ticking and haptics in the last 10 seconds
 - **Scoring:** Easy 100, Medium 200 and Hard 300 XP, plus 3 XP for every second left. A clue costs half the XP.
 - **Daily Case** worth 2× XP, with a day-streak flame
-- **10 detective ranks** from Rookie to Myth, and 19 commendations
+- **10 detective ranks** from Rookie to Myth, and 21 commendations
 - Verdict stamp, confetti, the solution revealed, and a **Challenge** button that shares the case with friends without the answer
 - Relaxed mode with no timer, practice replays and a case-file archive with filters
 - Synthesised sound effects (no audio files), offline PWA, keyboard shortcuts (`1`–`4` / `A`–`D`, `H` for a clue)
@@ -27,9 +27,9 @@ Then open http://localhost:5173. No install, no build step, no dependencies.
 
 The **Games** tab holds 14 games, and every win earns rank XP:
 
-- **Kollywood Guessing Mix:** Tamil Song Titles (literal English), Emoji Movie Clues, Literal English Dialogues
-- **Word, Number & Logic Duels:** 4-Letter Word Ladder (you and the app take turns), 1–100 Number Duel, 20 Questions with Tamil stars, 5-Letter Wordle, 4-Digit Code Breaker (either side sets the code)
-- **Cinema, Trivia & Brainteasers:** Tamil Cinema Connection (six degrees), Plots Badly Explained, 2 Truths & 1 Lie, Odd One Out, 1-Minute Detective Mysteries (opens the cases), Tamil Movie Atlas Chain
+- **Kollywood Guessing Mix:** Tamil Song Titles (literal English), Emoji Movie Clues, Literal English Comedy Dialogues — each with **Easy, Moderate, and Hard** modes
+- **Word, Number & Logic Duels:** 4-Letter Word Ladder (you and the app take turns), 1–100 Number Duel, 20 Questions with Tamil stars (typed free-form actor & custom Yes/No questions online via Gemini inside 20 questions, or offline preset list), 5-Letter Wordle, 4-Digit Code Breaker (either side sets the code)
+- **Cinema, Trivia & Brainteasers:** Tamil Cinema Connection (typed free-text connection paths verified by Gemini online, or offline film reel), Plots Badly Explained (Easy/Moderate/Hard), 2 Truths & 1 Lie (Easy/Moderate/Hard), Odd One Out (Easy/Moderate/Hard), 1-Minute Detective Mysteries (opens the cases), Tamil Movie Atlas Chain
 
 Duels use a fair-play seal (number × 13 + 7) that you can check after the reveal. To add content, edit the data in `js/games/data-cine.js` (songs, emojis, dialogues, plots, truths, odd-one-out, stars, films, Atlas titles) or `js/games/data-words.js` (word lists). The game logic is in `js/games/arcade.js`. Extra questions live in `js/games/data-more.js`. Within a game, a question doesn't repeat until you've seen the whole bank.
 

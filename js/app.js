@@ -473,6 +473,9 @@
     </div>`;
   }
 
+  const RECENT_MOVIES = [];
+  const normM = (m) => String(m || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
   const G_API = {
     esc, shuffle,
     sample: (a, n) => shuffle(a.slice()).slice(0, n),
@@ -480,19 +483,71 @@
     sfx: SFX, haptic: (p) => haptic(p), toast: (m) => toast(m), confetti: () => confetti(),
     relaxed: () => S.settings.relaxed,
     typed: () => typedMode(),
+    aiReady: () => !!(navigator.onLine && window.AI && AI.ready()),
+    ai: window.AI,
     judge: (q) => AI.judge(q),
-    fresh(id, arr, n, keyFn) {
-      // Serve unseen questions first; only start repeating once the whole bank has been seen.
+    markMovie(m) {
+      const k = normM(m);
+      if (!k) return;
+      const idx = RECENT_MOVIES.indexOf(k);
+      if (idx !== -1) RECENT_MOVIES.splice(idx, 1);
+      RECENT_MOVIES.unshift(k);
+      if (RECENT_MOVIES.length > 24) RECENT_MOVIES.length = 24;
+    },
+    isRecentMovie: (m) => !!m && RECENT_MOVIES.includes(normM(m)),
+    unseenCount(id, arr, keyFn) {
+      const kf = keyFn || ((x) => JSON.stringify(x).slice(0, 90));
+      const seen = new Set((S.seen && S.seen[id]) || []);
+      return arr.filter((x) => !seen.has(kf(x))).length;
+    },
+    seenKeys(prefix) {
+      S.seen = S.seen || {};
+      const out = [];
+      for (const [k, vals] of Object.entries(S.seen)) {
+        if (k === prefix || k.startsWith(prefix + ":")) out.push(...(vals || []));
+      }
+      return [...new Set(out)];
+    },
+    markSeen(id, keys) {
+      S.seen = S.seen || {};
+      const seen = new Set(S.seen[id] || []);
+      (keys || []).forEach((k) => k && seen.add(k));
+      S.seen[id] = [...seen].slice(-180);
+      save();
+    },
+    fresh(id, arr, n, keyFn, movieFn) {
+      // Serve unseen (and non-recently-seen) questions first; repeat only after exhausting the tier.
       const kf = keyFn || ((x) => JSON.stringify(x).slice(0, 90));
       S.seen = S.seen || {};
       const seen = new Set(S.seen[id] || []);
-      let picked = shuffle(arr.filter((x) => !seen.has(kf(x)))).slice(0, n);
+      const unseen = arr.filter((x) => !seen.has(kf(x)));
+      let picked = [];
+      if (movieFn) {
+        const freshFirst = shuffle(unseen.filter((x) => !RECENT_MOVIES.includes(normM(movieFn(x)))));
+        const freshRest = shuffle(unseen.filter((x) => RECENT_MOVIES.includes(normM(movieFn(x)))));
+        // Prefer unique movies inside the same round too
+        const usedM = new Set();
+        for (const x of [...freshFirst, ...freshRest]) {
+          if (picked.length >= n) break;
+          const mk = normM(movieFn(x));
+          if (!mk || !usedM.has(mk)) { picked.push(x); if (mk) usedM.add(mk); }
+        }
+        if (picked.length < n) {
+          const pickedK = new Set(picked.map(kf));
+          for (const x of [...freshFirst, ...freshRest]) {
+            if (picked.length >= n) break;
+            if (!pickedK.has(kf(x))) picked.push(x);
+          }
+        }
+      } else {
+        picked = shuffle(unseen).slice(0, n);
+      }
       if (picked.length < n) {
         seen.clear();
         const have = new Set(picked.map(kf));
         picked = picked.concat(shuffle(arr.filter((x) => !have.has(kf(x)))).slice(0, n - picked.length));
       }
-      picked.forEach((x) => seen.add(kf(x)));
+      picked.forEach((x) => { seen.add(kf(x)); if (movieFn) G_API.markMovie(movieFn(x)); });
       S.seen[id] = [...seen];
       save();
       return picked;

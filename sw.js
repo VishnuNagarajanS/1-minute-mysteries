@@ -1,5 +1,5 @@
 /* Offline support: cache the app shell; network-first with cache fallback. */
-const VERSION = "mm-v8";
+const VERSION = "mm-v9";
 const SHELL = [
   "./", "index.html", "css/styles.css", "js/audio.js", "js/ai.js", "js/app.js",
   "js/cases/pack-0.js", "js/cases/pack-a.js", "js/cases/pack-b.js", "js/cases/pack-c.js",

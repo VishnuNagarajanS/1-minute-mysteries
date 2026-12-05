@@ -1,12 +1,13 @@
 /* ==========================================================
-   Games arcade — 13 mini-games + a link to the detective cases.
+   Games arcade — 13 mini-games + link to detective cases.
    app.js calls GAMES_INIT(api) once and hosts whichever game is open.
    ========================================================== */
 window.GAMES_INIT = function (api) {
   "use strict";
   const { esc, shuffle, sample, pick } = api;
   const D = window.GDATA || {};
-  const XPQ = 25; // XP per correct quiz answer
+  const DIFF_NAMES = { 1: "Easy", 2: "Moderate", 3: "Hard" };
+  const DIFF_XP = { 1: 25, 2: 35, 3: 50 };
   const seal = (n) => n * 13 + 7;
   const sealLetters = (s) => s.toUpperCase().replace(/[^A-Z]/g, "").split("").map((ch) => seal(ch.charCodeAt(0) - 64)).join("-");
   const initials = (name) => name.split(/[\s.]+/).filter(Boolean).map((w) => w[0].toUpperCase()).join("");
@@ -42,19 +43,27 @@ window.GAMES_INIT = function (api) {
   const yesNo = (v) => (v ? "Yes" : "No");
 
   /* ==========================================================
-     Quiz engine (games 1, 2, 3, 10, 11, 12)
-     question: { kicker, prompt, big, hint, steps:[{label, options, answer}], reveal, label }
+     Quiz engine with Easy / Moderate / Hard selector & Live Gemini
+     games 1, 2, 3, 10, 11, 12
      ========================================================== */
-  function quiz(meta, build) {
+  function quiz(meta, cfg) {
     return Object.assign({}, meta, {
-      start() { return { qs: build(), i: 0, score: 0, pts: 0, step: 0, picks: [], hinted: false, revealed: false, log: [], typed: api.typed(), useOpts: false, checking: false, aiMsg: "", draft: "" }; },
-      typing(st) { const q = st.qs[st.i]; return !!(st.typed && q.typed && !st.useOpts); },
+      start() {
+        return {
+          d: null, qs: null, loading: false, src: "curated", fromAI: false,
+          i: 0, score: 0, pts: 0, step: 0, picks: [], hinted: false, revealed: false,
+          log: [], typed: api.typed(), useOpts: false, checking: false, aiMsg: "", draft: "",
+        };
+      },
+      typing(st) { const q = st.qs && st.qs[st.i]; return !!(q && st.typed && q.typed && !st.useOpts); },
+      xpBase(st) { return DIFF_XP[st.d || 1] || 25; },
       resolve(st, ok, info) {
         const q = st.qs[st.i];
+        const base = this.xpBase(st);
         st.ok = ok;
         st.typedInfo = info || null;
         if (ok) {
-          let p = info ? Math.round(XPQ * 1.5) : st.useOpts && st.typed && q.typed && !st.freeOpts ? Math.round(XPQ / 2) : XPQ;
+          let p = info ? Math.round(base * 1.5) : st.useOpts && st.typed && q.typed && !st.freeOpts ? Math.round(base / 2) : base;
           if (st.hinted) p = Math.round(p / 2);
           st.score++; st.pts += p;
           api.sfx.correct(); api.haptic([18, 40, 18]);
@@ -62,10 +71,83 @@ window.GAMES_INIT = function (api) {
         st.log.push({ ok, label: q.label });
         st.revealed = true;
       },
+      launchCurated(st, d, extraItems = []) {
+        const tier = cfg.bank.filter((x) => (x.d || 1) === d);
+        const need = Math.max(0, cfg.count - extraItems.length);
+        const rawCurated = need > 0 ? api.fresh(`${meta.id}:${d}`, tier, need, cfg.keyFn, cfg.movieFn) : [];
+        const items = [...extraItems, ...rawCurated];
+        if (extraItems.length) {
+          api.markSeen(`${meta.id}:${d}`, extraItems.map(cfg.keyFn));
+          if (cfg.movieFn) extraItems.forEach((x) => api.markMovie(cfg.movieFn(x)));
+        }
+        st.qs = items.map((x) => cfg.map(x, items));
+        st.loading = false;
+      },
+      beginTier(st, d) {
+        st.d = d;
+        const tier = cfg.bank.filter((x) => (x.d || 1) === d);
+        const unseen = api.unseenCount(`${meta.id}:${d}`, tier, cfg.keyFn);
+        const wantAI = api.aiReady() && (st.src === "ai" || unseen === 0);
+        if (!wantAI) {
+          this.launchCurated(st, d);
+          return true;
+        }
+        st.loading = true;
+        const autoEmpty = unseen === 0 && st.src !== "ai";
+        st.loadingMsg = autoEmpty
+          ? `All curated ${DIFF_NAMES[d]} questions cleared! ✨ Generating fresh ${DIFF_NAMES[d]} questions with Gemini…`
+          : `✨ Crafting fresh ${DIFF_NAMES[d]} questions with Gemini…`;
+        api.ai.generateQuiz({
+          game: meta.id,
+          difficulty: DIFF_NAMES[d],
+          count: cfg.count,
+          exclude: api.seenKeys(meta.id),
+        }).then((gen) => {
+          if (!api.isActive(st) || !st.loading) return;
+          st.fromAI = gen && gen.length > 0;
+          this.launchCurated(st, d, gen || []);
+          api.rerender();
+        }).catch(() => {
+          if (!api.isActive(st) || !st.loading) return;
+          api.toast("Gemini was busy — using curated questions instead.");
+          this.launchCurated(st, d);
+          api.rerender();
+        });
+        return true;
+      },
       render(st) {
+        if (st.loading) {
+          return `<div class="g-card" style="text-align:center;padding:28px 18px">
+            <div class="eyebrow">${DIFF_NAMES[st.d]} mode</div>
+            <div class="g-prompt" style="margin-top:10px"><span class="spin" style="width:18px;height:18px"></span></div>
+            <p class="muted" style="margin:12px 0 0">${esc(st.loadingMsg)}</p>
+          </div>`;
+        }
+        if (!st.qs) {
+          const canAI = api.aiReady();
+          const srcBar = canAI ? `<div class="seg" style="grid-template-columns:1fr 1fr;margin:0 0 14px">
+              <button class="${st.src === "curated" ? "is-on" : ""}" data-g="src" data-v="curated">Curated classics</button>
+              <button class="${st.src === "ai" ? "is-on" : ""}" data-g="src" data-v="ai">✨ Fresh Gemini AI</button>
+            </div>` : "";
+          const tiers = [1, 2, 3].map((d) => {
+            const total = cfg.bank.filter((x) => (x.d || 1) === d).length;
+            const unseen = api.unseenCount(`${meta.id}:${d}`, cfg.bank.filter((x) => (x.d || 1) === d), cfg.keyFn);
+            const subTxt = st.src === "ai" && canAI
+              ? `${cfg.diffs[d]} · Gemini live generation`
+              : `${cfg.diffs[d]} · ${unseen ? `${unseen}/${total} unseen` : canAI ? "Bank cleared → AI fresh ready" : `${total} replay ready`}`;
+            return `<button class="opt diff-opt" data-g="diff" data-d="${d}">
+              <span class="key">${d}</span>
+              <span><b>${DIFF_NAMES[d]}</b><small class="opt-sub">${esc(subTxt)}</small></span>
+              <span class="xp-tag">${DIFF_XP[d]} XP</span>
+            </button>`;
+          }).join("");
+          return `<div class="g-card"><div class="eyebrow">Choose difficulty</div><div class="g-prompt">${esc(meta.name)}</div>
+              <p class="g-note">${esc(meta.sub)}.${api.typed() ? " Online typed mode active (+50% XP bonus)." : ""}</p>
+            </div>${srcBar}<div class="diff-pick">${tiers}</div>`;
+        }
         if (st.over) {
           const recap = `<div class="g-recap">${st.log.map((l) => `<div class="${l.ok ? "ok" : "bad"}"><i>${l.ok ? "✓" : "✗"}</i><span>${l.label}</span></div>`).join("")}</div>`;
-          return endHTML(st, `${st.score}/${st.qs.length}`, meta.name, recap);
+          return endHTML(st, `${st.score}/${st.qs.length}`, `${DIFF_NAMES[st.d]} · ${meta.name}`, recap);
         }
         const q = st.qs[st.i];
         const steps = q.steps.slice(0, st.step + 1).map((s, si) => {
@@ -91,8 +173,8 @@ window.GAMES_INIT = function (api) {
           </form>
           <button class="link-btn" data-g="opts" ${st.checking ? "disabled" : ""}>Show options instead (half points)</button>` : "";
         const typedReveal = st.typedInfo ? `<div class="muted" style="font-size:13px;margin-bottom:6px">You typed: “${esc(st.typedInfo.guess)}”${st.typedInfo.feedback ? `<br>✨ ${esc(st.typedInfo.feedback)}` : ""}</div>` : "";
-        return `${hud(`Round ${st.i + 1} / ${st.qs.length}`, `Score <b>${st.score}</b>`)}
-          <div class="g-card"><div class="eyebrow">${q.kicker}</div><div class="g-prompt ${q.big ? "big" : ""}">${q.prompt}</div></div>
+        return `${hud(`<b>${DIFF_NAMES[st.d]}</b> · Round ${st.i + 1} / ${st.qs.length}`, `Score <b>${st.score}</b>`)}
+          <div class="g-card"><div class="eyebrow">${q.kicker}${st.fromAI ? " · ✨ Gemini" : ""}</div><div class="g-prompt ${q.big ? "big" : ""}">${q.prompt}</div></div>
           ${hintBox}${typing ? typedBox : steps}
           ${st.revealed
             ? `<div class="g-reveal ${st.ok ? "ok" : "bad"}"><div class="eyebrow">${st.ok ? "Correct" : "Not quite"}</div>${typedReveal}${q.reveal}</div>
@@ -100,6 +182,9 @@ window.GAMES_INIT = function (api) {
             : q.hint && !st.hinted ? `<button class="btn btn-ghost btn-block" style="margin-top:14px" data-g="hint">${ICON_BULB} Hint <span class="muted" style="font-weight:500">−50%</span></button>` : ""}`;
       },
       act(st, a, el) {
+        if (a === "src") { st.src = el.dataset.v; return; }
+        if (a === "diff") { this.beginTier(st, +el.dataset.d); return; }
+        if (!st.qs || st.loading) return false;
         const q = st.qs[st.i];
         if (a === "hint") { st.hinted = true; api.sfx.clue(); return; }
         if (a === "opts") { if (st.checking) return false; st.useOpts = true; return; }
@@ -117,7 +202,7 @@ window.GAMES_INIT = function (api) {
         }
       },
       submit(st, name, v) {
-        if (name !== "typed" || st.checking || st.revealed) return false;
+        if (name !== "typed" || !st.qs || st.checking || st.revealed) return false;
         const guess = String(v.a || "").trim();
         if (!guess) { api.toast("Type an answer first"); return false; }
         const q = st.qs[st.i], qi = st.i;
@@ -136,7 +221,8 @@ window.GAMES_INIT = function (api) {
         });
       },
       key(st, k) {
-        if (st.over) return false;
+        if (st.over || st.loading) return false;
+        if (!st.qs) { if (["1", "2", "3"].includes(k)) { this.beginTier(st, +k); return true; } return false; }
         if (this.typing(st) && !st.revealed) return false;
         const map = { 1: 0, 2: 1, 3: 2, 4: 3, a: 0, b: 1, c: 2, d: 3 };
         const kk = k.toLowerCase();
@@ -147,87 +233,141 @@ window.GAMES_INIT = function (api) {
       },
     });
   }
+
   const mcq = (correct, pool, n = 3) => {
-    const opts = shuffle([correct, ...sample([...new Set(pool)].filter((x) => x !== correct), n)]);
+    const cleanPool = [...new Set(pool)].filter((x) => x && x !== correct);
+    const opts = shuffle([correct, ...sample(cleanPool, n)]);
     return { options: opts.map(esc), answer: opts.indexOf(correct) };
   };
   const MOVIES = [...new Set([...(D.emoji || []).map((x) => x.m), ...(D.plots || []).map((x) => x.m)])];
 
   const gSongs = quiz({
-    id: "songs", name: "Tamil Song Titles, Literally", group: "kolly", icon: "🎵", color: "#c08cff", sub: "Song titles in word-for-word English",
-    how: ["You get a famous Tamil song title translated word for word into English.", "Online, type the song name and Gemini checks it for +50% points. Offline, you pick from four options.", "Name the original song. Use a hint for a scene clue, but it halves your points.", "6 rounds. 25 XP per correct answer."],
-  }, () => api.fresh("songs", D.songs, 6, (x) => x.song).map((s) => {
-    const opts = shuffle([s, ...sample(D.songs.filter((x) => x !== s), 3)]);
-    return {
-      kicker: "Literal English title", prompt: `“${esc(s.lit)}”`, hint: esc(s.hint || `Music by ${s.music}, released in ${s.year}.`),
-      typed: { label: "Name the song", ph: "Song title", judge: { kind: "Tamil film song guessed from its title translated literally into English", question: `Which Tamil song's title literally means "${s.lit}"?`, answer: s.song, extra: `From ${s.movie} (${s.year}), music by ${s.music}.`, accept: [s.song] } },
-      steps: [{ label: "Which song is it?", options: opts.map((o) => esc(o.song)), answer: opts.indexOf(s) }],
-      reveal: `<b>${esc(s.song)}</b> · ${esc(s.movie)} (${s.year})<br><span class="muted">Music: ${esc(s.music)}</span>`, label: esc(s.song),
-    };
-  }));
+    id: "songs", name: "Tamil Song Titles, Literally", group: "kolly", icon: "🎵", color: "#c08cff", sub: "Creative literal English clues for iconic Tamil songs",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Read a natural literal English translation of a Tamil song title or iconic line.", "Online, type the song title (+50% XP) or switch to 4 options. Hints halve points.", "6 rounds per game. Songs won't repeat until you clear that tier."],
+  }, {
+    bank: D.songs, count: 6, keyFn: (x) => x.song, movieFn: (x) => x.movie,
+    diffs: { 1: "Popular pure-Tamil hooks", 2: "Poetic opening phrases", 3: "Charanam & deep metaphors" },
+    map(s, batch) {
+      const pool = [...D.songs, ...batch].filter((x) => x.song !== s.song);
+      const opts = shuffle([s, ...sample(pool, 3)]);
+      return {
+        kicker: "Literal English song clue", prompt: `“${esc(s.lit)}”`,
+        hint: esc(`Music: ${s.music} · Film: ${s.movie} (${s.year})`),
+        typed: { label: "Name the song", ph: "Song title", judge: { kind: "Tamil film song guessed from its literal English title/line", question: `Which Tamil song does this literal English clue describe? "${s.lit}"`, answer: s.song, extra: `From ${s.movie} (${s.year}), music by ${s.music}. ${s.note || ""}`, accept: [s.song] } },
+        steps: [{ label: "Which song is it?", options: opts.map((o) => esc(o.song)), answer: opts.indexOf(s) }],
+        reveal: `<b>${esc(s.song)}</b> · ${esc(s.movie)} (${s.year})<br><span class="muted">Music: ${esc(s.music)}${s.note ? " · " + esc(s.note) : ""}</span>`,
+        label: esc(s.song),
+      };
+    },
+  });
 
   const gEmoji = quiz({
-    id: "emoji", name: "Emoji Movie Clues", group: "kolly", icon: "🎬", color: "#ff9f5a", sub: "A whole film in 4 emojis",
-    how: ["Four emojis stand for the key plot props, places or twists of a Tamil film.", "Name the movie as fast as you can.", "8 rounds. 25 XP per correct answer."],
-  }, () => api.fresh("emoji", D.emoji, 8, (x) => x.m).map((x) => ({
-    kicker: "Name the film", prompt: x.e, big: true,
-    typed: { label: "Name the movie", ph: "Movie title", judge: { kind: "Tamil movie guessed from four emojis", question: `Which Tamil film do these emojis describe? ${x.e}`, answer: x.m, accept: [x.m] } }, steps: [{ label: "Which movie?", ...mcq(x.m, MOVIES) }],
-    reveal: `It's <b>${esc(x.m)}</b>: ${x.e}`, label: `${x.e} ${esc(x.m)}`,
-  })));
+    id: "emoji", name: "Emoji Movie Clues", group: "kolly", icon: "🎬", color: "#ff9f5a", sub: "A whole film in 4 logical emojis",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Every 4-emoji set maps to real plot elements, roles, or twists of a Tamil film.", "Online, type the movie title for +50% XP, or switch to options.", "6 rounds per game."],
+  }, {
+    bank: D.emoji, count: 6, keyFn: (x) => x.m, movieFn: (x) => x.m,
+    diffs: { 1: "Clear visual hooks", 2: "Four plot beats combined", 3: "Lateral & twisted clues" },
+    map(x, batch) {
+      const pool = [...MOVIES, ...batch.map((b) => b.m)];
+      return {
+        kicker: "Name the film", prompt: x.e, big: true,
+        typed: { label: "Name the movie", ph: "Movie title", judge: { kind: "Tamil movie guessed from four plot emojis", question: `Which Tamil film do these emojis represent? ${x.e}`, answer: x.m, extra: x.why || "", accept: [x.m] } },
+        steps: [{ label: "Which movie?", ...mcq(x.m, pool) }],
+        reveal: `It's <b>${esc(x.m)}</b>: ${x.e}${x.why ? `<br><span class="muted">${esc(x.why)}</span>` : ""}`,
+        label: `${x.e} ${esc(x.m)}`,
+      };
+    },
+  });
 
   const gDialogues = quiz({
-    id: "dialogues", name: "Literal English Dialogues", group: "kolly", icon: "💬", color: "#e0b453", sub: "Punchlines in overly formal English",
-    how: ["An iconic comedy or mass dialogue is translated straight into stiff, formal English.", "Pick the original Tamil line and its movie.", "6 rounds. 25 XP per correct answer."],
-  }, () => api.fresh("dialogues", D.dialogues, 6, (x) => x.ta).map((d) => {
-    const opts = shuffle([d, ...sample(D.dialogues.filter((x) => x !== d), 3)]);
-    return {
-      kicker: "Say it in Tamil", prompt: `“${esc(d.lit)}”`,
-      typed: { label: "Type the original line (Tanglish is fine)", ph: "e.g. En vazhi thani vazhi", judge: { kind: "famous Tamil film dialogue typed in Tamil script or romanised Tamil (Tanglish)", question: `What is the original Tamil dialogue whose literal English translation is: "${d.lit}"?`, answer: `${d.ta} (from ${d.movie})`, extra: "Accept the line in Tamil script or romanised Tamil with small wording differences. Naming only the movie is not enough: say close.", accept: [d.ta] } },
-      steps: [{ label: "Which is the original?", options: opts.map((o) => `${esc(o.ta)}<small class="opt-sub">${esc(o.movie)}</small>`), answer: opts.indexOf(d) }],
-      reveal: `<b>“${esc(d.ta)}”</b><br>${esc(d.movie)} · <span class="muted">${esc(d.who)}</span>`, label: esc(d.ta),
-    };
-  }));
+    id: "dialogues", name: "Literal English Dialogues", group: "kolly", icon: "💬", color: "#e0b453", sub: "Iconic Tamil comedy punchlines disguised in formal English",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Vadivelu, Goundamani-Senthil, Vivek, Santhanam & co. translated into deadpan formal English.", "Online, type the original line (Tanglish is fine!) for +50% XP.", "6 rounds per game."],
+  }, {
+    bank: D.dialogues, count: 6, keyFn: (x) => x.ta, movieFn: (x) => x.movie,
+    diffs: { 1: "Classic viral punchlines", 2: "Sarcastic & disguised Tanglish", 3: "Academic deep-cut comedy" },
+    map(d, batch) {
+      const pool = [...D.dialogues, ...batch].filter((x) => x.ta !== d.ta);
+      const opts = shuffle([d, ...sample(pool, 3)]);
+      return {
+        kicker: "Translate it back to Tamil", prompt: `“${esc(d.lit)}”`,
+        hint: esc(`From ${d.movie} (${d.who})`),
+        typed: { label: "Type the original line (Tanglish is fine)", ph: "e.g. Aaniye pudunga vendaam", judge: { kind: "famous Tamil comedy dialogue typed in Tamil script or Tanglish", question: `What is the original Tamil comedy dialogue whose witty formal English version is: "${d.lit}"?`, answer: `${d.ta} (from ${d.movie})`, extra: "Accept the dialogue in Tamil script or Tanglish with minor spelling differences. Naming only the movie without the line is 'close'.", accept: [d.ta] } },
+        steps: [{ label: "Which is the original?", options: opts.map((o) => `${esc(o.ta)}<small class="opt-sub">${esc(o.movie)}</small>`), answer: opts.indexOf(d) }],
+        reveal: `<b>“${esc(d.ta)}”</b><br>${esc(d.movie)} · <span class="muted">${esc(d.who)}</span>`,
+        label: esc(d.ta),
+      };
+    },
+  });
 
   const gPlots = quiz({
-    id: "plots", name: "Plots, Badly Explained", group: "cine", icon: "🤦", color: "#ff6b7a", sub: "Hit films in one twisted sentence",
-    how: ["A hit Tamil film's real plot squeezed into one deliberately unhelpful sentence.", "Guess the movie.", "6 rounds. 25 XP per correct answer."],
-  }, () => api.fresh("plots", D.plots, 6, (x) => x.m).map((x) => ({
-    kicker: "Badly explained", prompt: esc(x.p),
-    typed: { label: "Name the movie", ph: "Movie title", judge: { kind: "Tamil movie guessed from a deliberately unhelpful one-line plot", question: x.p, answer: x.m, accept: [x.m] } }, steps: [{ label: "Which movie is this?", ...mcq(x.m, MOVIES) }],
-    reveal: `That's <b>${esc(x.m)}</b>.`, label: esc(x.m),
-  })));
+    id: "plots", name: "Plots, Badly Explained", group: "cine", icon: "🤦", color: "#ff6b7a", sub: "Hit films disguised in one dry, twisted sentence",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "A real Tamil film's story reframed sideways without obvious names or spoilers.", "Hard mode hides behind sub-plots & deadpan twists—think past the surface!", "6 rounds per game with zero duplicate movies."],
+  }, {
+    bank: D.plots, count: 6, keyFn: (x) => x.m, movieFn: (x) => x.m,
+    diffs: { 1: "Playful blockbuster reframings", 2: "Sideways without keywords", 3: "Sneaky chat-style disguises" },
+    map(x, batch) {
+      const pool = [...MOVIES, ...batch.map((b) => b.m)];
+      return {
+        kicker: "Badly explained", prompt: esc(x.p),
+        typed: { label: "Name the movie", ph: "Movie title", judge: { kind: "Tamil movie guessed from a badly explained sideways one-line plot", question: x.p, answer: x.m, accept: [x.m] } },
+        steps: [{ label: "Which movie is this?", ...mcq(x.m, pool) }],
+        reveal: `That's <b>${esc(x.m)}</b>.`,
+        label: esc(x.m),
+      };
+    },
+  });
 
   const gTruths = quiz({
-    id: "truths", name: "2 Truths & 1 Lie", group: "cine", icon: "🤥", color: "#5ec8e5", sub: "Spot the fake among real facts",
-    how: ["Three statements: two are real facts that sound unbelievable, and one is made up.", "Read carefully and call out the lie.", "5 rounds. 25 XP per correct answer."],
-  }, () => api.fresh("truths", D.truths, 5, (x) => x.l).map((x) => {
-    const opts = shuffle([...x.t, x.l]);
-    return {
-      kicker: x.topic, prompt: "Two of these are true. Which one is the lie?",
-      steps: [{ label: "The lie is…", options: opts.map(esc), answer: opts.indexOf(x.l) }],
-      reveal: `<b>The lie:</b> ${esc(x.l)}<br><span class="muted">${esc(x.why)}</span>`, label: `${esc(x.topic)}: ${esc(x.l)}`,
-    };
-  }));
+    id: "truths", name: "2 Truths & 1 Lie", group: "cine", icon: "🤥", color: "#5ec8e5", sub: "Spot the fabricated claim hiding beside wild real facts",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Two statements are factually true; one is an invented bluff.", "Call out the 1 lie.", "5 rounds per game."],
+  }, {
+    bank: D.truths, count: 5, keyFn: (x) => x.l,
+    diffs: { 1: "Clear pop-culture myths", 2: "Surprising science & film facts", 3: "Wild records & history bluffs" },
+    map(x) {
+      const opts = shuffle([...x.t, x.l]);
+      return {
+        kicker: x.topic, prompt: "Two of these are true. Which one is the lie?",
+        steps: [{ label: "The lie is…", options: opts.map(esc), answer: opts.indexOf(x.l) }],
+        reveal: `<b>The lie:</b> ${esc(x.l)}<br><span class="muted">${esc(x.why)}</span>`,
+        label: `${esc(x.topic)}: ${esc(x.l)}`,
+      };
+    },
+  });
 
   const gOdd = quiz({
-    id: "odd", name: "Odd One Out", group: "cine", icon: "🧩", color: "#6fdc9c", sub: "Find the misfit, name the rule",
-    how: ["Four items: three share an exact link, and one doesn't fit.", "To win the point, pick the odd one out and then the rule linking the other three.", "6 rounds. 25 XP per round you get fully right."],
-  }, () => api.fresh("odd", D.odd, 6, (x) => x.items.join("|")).map((x) => {
-    const items = shuffle(x.items.slice());
-    const rules = shuffle(x.rules.slice());
-    return {
-      typed: { label: "Which one doesn't belong, and why?", ph: "e.g. Tomato: the others grow underground", judge: { kind: "odd-one-out puzzle: the player must name the odd item AND the rule linking the other three", question: `Items: ${x.items.join(", ")}. Which one is the odd one out, and what links the other three?`, answer: `${x.odd}, because: ${x.rules[0]}`, extra: "Mark correct only if the odd item is right AND the rule given means the same as the correct rule. If only the item is right, say close.", accept: [] } },
-      kicker: "Odd one out", prompt: items.map((i) => `<span class="g-tag">${esc(i)}</span>`).join(" "),
-      steps: [
-        { label: "Which one doesn't belong?", options: items.map(esc), answer: items.indexOf(x.odd) },
-        { label: "What links the other three?", options: rules.map(esc), answer: rules.indexOf(x.rules[0]) },
-      ],
-      reveal: `<b>${esc(x.odd)}</b>: ${esc(x.rules[0])}.`, label: esc(x.odd),
-    };
-  }));
+    id: "odd", name: "Odd One Out", group: "cine", icon: "🧩", color: "#6fdc9c", sub: "Look past the decoy link—spot the real misfit",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Three items share one exact rule, while one doesn't belong.", "Moderate & Hard mix shared directors, stars, and composers so superficial guesses fail.", "6 rounds per game. Online, explain both the odd item and why!"],
+  }, {
+    bank: D.odd, count: 6, keyFn: (x) => x.items.slice().sort().join("|"),
+    diffs: { 1: "Clear film & trivia splits", 2: "Director / hero / composer traps", 3: "Deep Kollywood & sports links" },
+    map(x) {
+      const items = shuffle(x.items.slice());
+      const rules = shuffle(x.rules.slice());
+      return {
+        typed: {
+          label: "Which one doesn't belong, and why?",
+          ph: "e.g. Ko: Suriya stars in the other three",
+          judge: {
+            kind: "odd-one-out puzzle: player must identify BOTH the odd item AND the valid shared link uniting the other three",
+            question: `Items: ${x.items.join(", ")}. Which one is the odd one out, and what links the other three?`,
+            answer: `${x.odd}, because: ${x.rules[0]}`,
+            extra: "Mark correct only if BOTH the odd item is right AND the explanation expresses the same true bond uniting the other three. If only the odd item is named, mark close.",
+            accept: [],
+          },
+        },
+        kicker: "Odd one out", prompt: items.map((i) => `<span class="g-tag">${esc(i)}</span>`).join(" "),
+        steps: [
+          { label: "Which one doesn't belong?", options: items.map(esc), answer: items.indexOf(x.odd) },
+          { label: "What links the other three?", options: rules.map(esc), answer: rules.indexOf(x.rules[0]) },
+        ],
+        reveal: `<b>${esc(x.odd)}</b>: ${esc(x.rules[0])}.`,
+        label: esc(x.odd),
+      };
+    },
+  });
 
   /* ==========================================================
-     4 · Word Ladder (you and the app take turns)
+     4 · Word Ladder
      ========================================================== */
   const W4 = new Set((D.words4 || "").split(/\s+/).filter((w) => /^[a-z]{4}$/.test(w)));
   const nbrs = (w) => {
@@ -411,18 +551,103 @@ window.GAMES_INIT = function (api) {
   };
 
   /* ==========================================================
-     6 · 20 Questions Duel (Tamil stars)
+     6 · 20 Questions Duel — Online (Gemini free-text) + Offline (preset list)
      ========================================================== */
   const STARS = (D.stars || []).map(([name, a]) => ({ name, a: Object.assign({}, a, { era0: a.era === 0, era2: a.era === 2 }) }));
   const STAR_BY = Object.fromEntries(STARS.map((s) => [s.name, s]));
   const SQ = D.starQs || [];
   const sAns = (s, k) => !!s.a[k];
+  const MAX_20Q = 20;
+  const RECENT_20Q = [];
+
   const g20 = {
-    id: "twenty", name: "20 Questions Duel", group: "duel", icon: "⭐", color: "#ff9f5a", sub: "Unmask each other's Tamil star",
-    how: ["We each secretly pick a Tamil star from the same list of " + STARS.length + ".", "Fair-play seal: my star's initials are locked upfront, each letter's alphabet position × 13 + 7.", "Take turns: ask one yes/no question or guess, then answer mine.", "First to name the other's star wins. Answers come from the app's star files, so tap “Suspects” to see who still fits."],
-    start() { return { mine: pick(STARS), yours: null, turn: "you", log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false }; },
+    id: "twenty", name: "20 Questions Duel", group: "duel", icon: "⭐", color: "#ff9f5a", sub: "Unmask each other's Tamil star within 20 questions",
+    how: [
+      "Online with Gemini: type ANY Tamil actor/actress manually, ask your own free-form Yes/No questions, and answer Gemini's dynamic detective questions inside a 20-question limit.",
+      "Offline (or switched to Offline Mode): pick from the app's curated list of " + STARS.length + " stars and use preset filter questions.",
+      "Fair-play seal: my star's initials are sealed upfront (each letter's position × 13 + 7).",
+      "First player to guess the other's secret star inside 20 questions wins!",
+    ],
+    start() {
+      const online = api.aiReady();
+      if (!online) return { mode: "offline", mine: pick(STARS), yours: null, turn: "you", log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false };
+      return {
+        mode: "online", picking: true, mineName: null, seal: "", yoursName: null,
+        turn: "you", youQs: 0, meQs: 0, log: [], aiHist: [], ask: null, busy: false, msg: "", outOfQs: false,
+      };
+    },
+    mount(st) {
+      if (st.mode !== "online" || !st.picking) return;
+      api.ai.q20Pick({ avoid: RECENT_20Q }).then((r) => {
+        if (!api.isActive(st) || st.mode !== "online") return;
+        st.mineName = r.star;
+        st.seal = sealLetters(r.initials || initials(r.star));
+        RECENT_20Q.unshift(r.star);
+        if (RECENT_20Q.length > 20) RECENT_20Q.length = 20;
+        st.picking = false;
+        api.rerender();
+      }).catch(() => {
+        if (!api.isActive(st) || st.mode !== "online") return;
+        const fbStar = pick(STARS).name;
+        st.mineName = fbStar;
+        st.seal = sealLetters(initials(fbStar));
+        st.picking = false;
+        api.rerender();
+      });
+    },
+    toOffline(st) {
+      Object.assign(st, { mode: "offline", picking: false, mine: pick(STARS), yours: null, turn: "you", log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false, busy: false, msg: "" });
+    },
     render(st) {
-      const logHTML = st.log.length ? `<div class="g-log">${st.log.map((l) => `<div class="${l.who}"><span>${l.who === "you" ? "You" : "Me"}</span><span>${esc(l.q)}</span><b>${l.a}</b></div>`).join("")}</div>` : "";
+      const logHTML = st.log.length ? `<div class="g-log">${st.log.map((l) => `<div class="${l.who}"><span>${l.who === "you" ? "You" : "Me"}</span><span>${esc(l.q)}</span><b>${esc(l.a)}</b></div>`).join("")}</div>` : "";
+      if (st.mode === "online") {
+        if (st.over) {
+          const title = st.outOfQs ? `Out of 20 questions! My star was ${esc(st.mineName)}`
+            : st.win ? `You unmasked ${esc(st.mineName)} in ${st.youQs} questions!` : `I guessed your ${esc(st.yoursName)} in ${st.meQs} questions!`;
+          return endHTML(st, st.win ? "YOU WIN" : st.outOfQs ? "20/20 LIMIT" : "I WIN", title,
+            `<div class="g-seal">My star: <b>${esc(st.mineName)}</b> → <b>#${st.seal}</b> ✓<br><span class="muted">Your star: <b>${esc(st.yoursName)}</b></span></div>${logHTML}`);
+        }
+        if (st.picking) {
+          return `<div class="g-card" style="text-align:center"><div class="eyebrow">Online Duel · Gemini</div>
+            <div class="g-prompt"><span class="spin"></span> Locking my secret Tamil star…</div></div>`;
+        }
+        if (!st.yoursName) {
+          return `<div class="g-card"><div class="eyebrow">Online · Step 1</div><div class="g-prompt">Type any Tamil star</div>
+              <p class="g-note">Enter any actor, actress, comedian, or veteran star. Gemini checks it fairly without letting me peek.</p></div>
+            <div class="g-seal">🔒 My seal: <b>#${st.seal}</b></div>
+            ${msgBox(st.msg, "warn")}
+            <form class="g-form" data-gform="olock" autocomplete="off">
+              <input name="actor" placeholder="e.g. Vadivelu, Laila, Nagesh, Vijay…" data-autofocus ${st.busy ? "disabled" : ""} />
+              <button class="btn btn-gold" ${st.busy ? "disabled" : ""}>${st.busy ? '<span class="spin"></span>' : "Lock star"}</button>
+            </form>
+            <button class="link-btn" data-g="gooffline" ${st.busy ? "disabled" : ""}>Switch to offline ${STARS.length}-star list</button>`;
+        }
+        const youLeft = MAX_20Q - st.youQs, meLeft = MAX_20Q - st.meQs;
+        return `${hud(`🔒 <b>#${st.seal}</b>`, `Your star: <b>${esc(st.yoursName)}</b>`)}
+          <div class="g-meters"><div><b>${youLeft}<span style="font-size:13px;color:var(--text-3)">/${MAX_20Q}</span></b><span>your questions left</span></div><div><b>${meLeft}<span style="font-size:13px;color:var(--text-3)">/${MAX_20Q}</span></b><span>my questions left</span></div></div>
+          ${msgBox(st.msg, "warn")}
+          ${st.turn === "you" ? `<div class="g-card">
+              <div class="eyebrow">Your turn ${st.youQs + 1}/${MAX_20Q} · ✨ Ask anything</div>
+              ${st.busy ? `<div class="g-msg" style="margin:10px 0 0"><span class="spin"></span> Checking with Gemini…</div>` : `
+              <form class="g-form" data-gform="oask" autocomplete="off" style="margin-top:10px">
+                <input name="q" placeholder="Any Yes/No question (e.g. Shared screen with Kamal?)" data-autofocus />
+                <button class="btn btn-gold">Ask</button>
+              </form>
+              <div class="eyebrow" style="margin-top:10px">…or name the star</div>
+              <form class="g-form" data-gform="oguess" autocomplete="off" style="margin:8px 0 0">
+                <input name="g" placeholder="Type actor name to guess…" />
+                <button class="btn btn-ghost">Guess</button>
+              </form>`}
+            </div>`
+            : st.ask ? `<div class="g-card"><div class="eyebrow">My turn ${st.meQs + 1}/${MAX_20Q} · ✨ Gemini</div><div class="g-prompt">${esc(st.ask.text)}</div>
+              ${st.busy ? `<div class="g-msg" style="margin-top:10px"><span class="spin"></span> Checking…</div>` : `
+              <div class="row2"><button class="btn btn-gold" data-g="oans" data-v="1">Yes</button><button class="btn btn-ghost" data-g="oans" data-v="0">No</button></div>`}
+            </div>`
+            : `<div class="g-msg"><span class="spin"></span> Thinking of my next question…</div>`}
+          ${logHTML}`;
+      }
+
+      /* ---- Offline Mode (original curated flow preserved intact) ---- */
       const sealStr = sealLetters(initials(st.mine.name));
       if (st.over) {
         const facts = SQ.map((q) => `<div><span>${esc(q.q)}</span><b>${yesNo(sAns(st.mine, q.k))}</b></div>`).join("");
@@ -447,7 +672,91 @@ window.GAMES_INIT = function (api) {
           : `<div class="g-msg">Thinking…</div>`}
         ${logHTML}`;
     },
+    onlineNextTurn(st) {
+      if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) {
+        st.outOfQs = true;
+        done(st, "twenty", { xp: 35, win: false });
+        return;
+      }
+      if (st.meQs >= MAX_20Q) { st.turn = "you"; return; }
+      st.turn = "me"; st.ask = null; st.msg = "";
+      api.ai.q20Next({ history: st.aiHist, questionsLeft: MAX_20Q - st.meQs }).then((r) => {
+        if (!api.isActive(st) || st.over || st.turn !== "me") return;
+        st.ask = { type: r.type, text: r.text, target: r.target || "" };
+        api.rerender();
+      }).catch((e) => {
+        if (!api.isActive(st) || st.over) return;
+        st.turn = "you";
+        api.toast((e && e.message) || "Gemini connection hiccup — ask another question.");
+        api.rerender();
+      });
+    },
     submit(st, name, v) {
+      if (st.mode === "online") {
+        if (st.busy) return false;
+        if (name === "olock") {
+          const actor = String(v.actor || "").trim();
+          if (actor.length < 2) { api.toast("Type a Tamil star's name"); return false; }
+          st.busy = true; st.msg = "";
+          api.ai.q20ValidateActor({ actor, forbidden: st.mineName }).then((r) => {
+            if (!api.isActive(st) || st.mode !== "online") return;
+            st.busy = false;
+            if (!r.valid) { st.msg = r.note || "Please type a recognizable Tamil cinema star."; api.rerender(); return; }
+            if (r.conflict) { st.msg = "Haha, you happened to match the same star I locked! Pick another star without peeking."; api.rerender(); return; }
+            st.yoursName = r.canonical || actor;
+            api.sfx.stamp();
+            api.rerender();
+          }).catch((e) => {
+            if (!api.isActive(st)) return;
+            st.busy = false;
+            api.toast((e && e.message) || "Couldn't reach Gemini");
+            api.rerender();
+          });
+          return true;
+        }
+        if (name === "oask" || name === "oguess") {
+          const text = String(name === "oguess" ? v.g : v.q || "").trim();
+          if (text.length < 2) { api.toast("Type your question or guess first"); return false; }
+          const query = name === "oguess" ? `Is the star ${text}?` : text;
+          if (name === "oguess" && api.ai.norm(text) === api.ai.norm(st.mineName)) {
+            st.youQs++;
+            st.log.unshift({ who: "you", q: query, a: "Yes! 🎉" });
+            done(st, "twenty", { xp: 180, win: true, score: st.youQs, low: true });
+            return true;
+          }
+          st.busy = true; st.msg = "";
+          api.ai.q20Answer({ secretActor: st.mineName, question: query, history: st.log.filter((l) => l.who === "you").map((l) => `${l.q} -> ${l.a}`) }).then((r) => {
+            if (!api.isActive(st) || st.over) return;
+            st.busy = false;
+            if (r.outcome === "clarify") {
+              st.msg = r.note || "Please ask a clear Yes/No question (no turn lost!).";
+              api.sfx.clue();
+              api.rerender();
+              return;
+            }
+            st.youQs++;
+            if (r.outcome === "guess_win") {
+              st.log.unshift({ who: "you", q: query, a: "Yes! 🎉" });
+              done(st, "twenty", { xp: 180, win: true, score: st.youQs, low: true });
+              api.rerender();
+              return;
+            }
+            const ansTxt = r.outcome === "yes" ? "Yes" : "No";
+            st.log.unshift({ who: "you", q: query, a: ansTxt });
+            if (r.note) st.msg = r.note;
+            this.onlineNextTurn(st);
+            api.rerender();
+          }).catch((e) => {
+            if (!api.isActive(st)) return;
+            st.busy = false;
+            api.toast((e && e.message) || "Couldn't reach Gemini");
+            api.rerender();
+          });
+          return true;
+        }
+        return false;
+      }
+
       if (name === "lock") { st.yours = STAR_BY[v.s]; api.sfx.stamp(); return; }
       if (name === "guess") {
         const g = STAR_BY[v.s];
@@ -474,6 +783,71 @@ window.GAMES_INIT = function (api) {
       else st.ask = { k: best.k, text: best.q };
     },
     act(st, a, el) {
+      if (a === "gooffline") { this.toOffline(st); return; }
+      if (st.mode === "online") {
+        if (a !== "oans" || !st.ask || st.busy) return false;
+        const said = el.dataset.v === "1";
+        if (st.ask.type === "guess") {
+          const exact = api.ai.norm(st.ask.target) === api.ai.norm(st.yoursName);
+          if (exact) {
+            if (!said) { api.toast(`You locked ${st.yoursName} — answer honestly!`); api.haptic(80); return false; }
+            st.meQs++;
+            st.log.unshift({ who: "me", q: st.ask.text, a: "Yes" });
+            done(st, "twenty", { xp: 35, win: false });
+            return;
+          }
+          // Verify potential alias/spelling match via Gemini if player clicked Yes
+          if (said) {
+            st.busy = true;
+            api.ai.q20Answer({ secretActor: st.yoursName, question: `Is the star ${st.ask.target}?`, history: [] }).then((r) => {
+              if (!api.isActive(st)) return;
+              st.busy = false;
+              if (r.outcome === "guess_win") {
+                st.meQs++;
+                st.log.unshift({ who: "me", q: st.ask.text, a: "Yes" });
+                done(st, "twenty", { xp: 35, win: false });
+              } else {
+                api.toast(`Your locked star is ${st.yoursName}, not ${st.ask.target}.`);
+              }
+              api.rerender();
+            }).catch(() => { st.busy = false; api.rerender(); });
+            return true;
+          }
+          st.meQs++;
+          st.log.unshift({ who: "me", q: st.ask.text, a: "No" });
+          st.aiHist.push(`Q: ${st.ask.text} -> A: No`);
+          st.ask = null;
+          if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
+          st.turn = "you";
+          return;
+        }
+        st.busy = true; st.msg = "";
+        api.ai.q20Verify({ secretActor: st.yoursName, question: st.ask.text, said: yesNo(said) }).then((v) => {
+          if (!api.isActive(st)) return;
+          st.busy = false;
+          if (!v.ok) { api.toast(v.reason || `Check your answer for ${st.yoursName}!`); api.haptic(80); api.rerender(); return; }
+          st.meQs++;
+          const ansTxt = yesNo(said);
+          st.log.unshift({ who: "me", q: st.ask.text, a: ansTxt });
+          st.aiHist.push(`Q: ${st.ask.text} -> A: ${ansTxt}`);
+          st.ask = null;
+          if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
+          st.turn = "you";
+          api.rerender();
+        }).catch(() => {
+          if (!api.isActive(st)) return;
+          st.busy = false;
+          st.meQs++;
+          const ansTxt = yesNo(said);
+          st.log.unshift({ who: "me", q: st.ask.text, a: ansTxt });
+          st.aiHist.push(`Q: ${st.ask.text} -> A: ${ansTxt}`);
+          st.ask = null;
+          st.turn = st.youQs >= MAX_20Q && st.meQs >= MAX_20Q ? (st.outOfQs = true, done(st, "twenty", { xp: 35, win: false }), "you") : "you";
+          api.rerender();
+        });
+        return true;
+      }
+
       if (a === "sus") { st.show = !st.show; return; }
       if (a === "ask" && st.turn === "you") {
         const q = SQ.find((x) => x.k === el.dataset.k), yes = sAns(st.mine, q.k);
@@ -620,7 +994,7 @@ window.GAMES_INIT = function (api) {
   };
 
   /* ==========================================================
-     9 · Tamil Cinema Connection (Six Degrees)
+     9 · Tamil Cinema Connection — Online (Free-text path evaluated by Gemini) + Offline (Reel)
      ========================================================== */
   const FILMS = {}, CAST = {};
   for (const [t, y, c] of D.films || []) {
@@ -648,31 +1022,90 @@ window.GAMES_INIT = function (api) {
     return d;
   }
   function degreesPuzzle() {
-    for (let t = 0; t < 80; t++) {
+    const seenPairs = new Set(api.seenKeys("degrees"));
+    let fallback = null;
+    for (let t = 0; t < 120; t++) {
       const a = pick(HUBS), d = distances(a);
       const far = [...d].filter(([x, n]) => n >= 2 && n <= 4 && CAST[x].length >= 2).map(([x]) => x);
       const three = far.filter((x) => d.get(x) >= 3);
-      if (far.length) { const b = pick(three.length && Math.random() < 0.7 ? three : far); return { a, b, par: d.get(b) }; }
+      if (far.length) {
+        const b = pick(three.length && Math.random() < 0.7 ? three : far);
+        const pk = [a, b].sort().join("|");
+        const pair = { a, b, par: d.get(b), pk };
+        if (!fallback) fallback = pair;
+        if (!seenPairs.has(pk)) { api.markSeen("degrees", [pk]); return pair; }
+      }
     }
-    return { a: "Vadivelu", b: "Sai Pallavi", par: 3 };
+    return fallback || { a: "Vadivelu", b: "Sai Pallavi", par: 3 };
   }
-  const chainHTML = (c) => `<div class="cx-chain">${c.map((x, i) => `${i ? `<span class="cx-film">${esc(x.film)}</span>` : ""}<span class="cx-actor">${esc(x.actor)}</span>`).join("")}</div>`;
+  const chainHTML = (c) => `<div class="cx-chain">${c.map((x, i) => `${i ? `<span class="cx-film">${esc(x.film)}${x.year ? ` (${x.year})` : ""}</span>` : ""}<span class="cx-actor">${esc(x.actor)}</span>`).join("")}</div>`;
+
   const gDegrees = {
     id: "degrees", name: "Tamil Cinema Connection", group: "cine", icon: "🔗", color: "#c08cff", sub: "Six degrees of Kollywood",
-    how: ["Link Actor A to Actor B through a chain of shared films: A → (film) → X → (film) → B.", "Any credited role or cameo in the same film counts as a link.", "Pick a film from the current actor's list, then a co-star to hop to. Par is the shortest chain in the app's reel of " + Object.keys(FILMS).length + " films.", "Switch to “Stump me” to make me connect any two stars."],
-    start() { const p = degreesPuzzle(); return { mode: "solve", a: p.a, b: p.b, par: p.par, chain: [{ actor: p.a, film: null }], film: null, msg: "", hints: 0, sx: "", sy: "", spath: undefined }; },
+    how: [
+      "Link Actor A to Actor B through shared feature films (including cameos!): A → (film) → X → (film) → B.",
+      "Online with Gemini: type your own explanation using ANY Tamil movies you know—different valid routes are accepted and explained factually.",
+      "Offline (or when switched to reel mode): build links step by step from the app's curated " + Object.keys(FILMS).length + "-film reel.",
+      "Use “Stump me” to make the app link any two Tamil actors you choose.",
+    ],
+    start() {
+      const p = degreesPuzzle();
+      return {
+        mode: "solve", useText: api.aiReady(), a: p.a, b: p.b, par: p.par,
+        chain: [{ actor: p.a, film: null }], film: null, msg: "", hints: 0,
+        draft: "", checking: false, aiMsg: "", aiTone: "", evalNote: "", evalChain: "",
+        sx: "", sy: "", spath: undefined, stumpNote: "",
+      };
+    },
     render(st) {
       const tabs = `<div class="seg" style="grid-template-columns:1fr 1fr;margin:0 0 14px"><button class="${st.mode === "solve" ? "is-on" : ""}" data-g="mode" data-m="solve">Solve my chain</button><button class="${st.mode === "stump" ? "is-on" : ""}" data-g="mode" data-m="stump">Stump me</button></div>`;
       if (st.over) {
         const best = chainBFS(st.a, st.b);
-        return endHTML(st, st.win ? "CONNECTED" : "UNLINKED", `${esc(st.a)} → ${esc(st.b)}`, `${st.win ? `<p class="muted">${st.chain.length - 1} links · par ${st.par}</p>${chainHTML(st.chain)}` : ""}<div class="eyebrow" style="margin-top:12px">A shortest chain</div>${chainHTML(best || [])}`);
+        const solvedBlock = st.win && st.evalChain
+          ? `<div class="g-reveal ok" style="text-align:left"><div class="eyebrow">Your verified path</div><p style="margin:4px 0 0"><b>${esc(st.evalChain)}</b></p>${st.evalNote ? `<p class="muted" style="margin:6px 0 0;font-size:13.5px">✨ ${esc(st.evalNote)}</p>` : ""}</div>`
+          : st.win ? `<p class="muted">${st.chain.length - 1} links · par ${st.par}</p>${chainHTML(st.chain)}` : "";
+        return endHTML(st, st.win ? "CONNECTED" : "UNLINKED", `${esc(st.a)} → ${esc(st.b)}`, `${solvedBlock}<div class="eyebrow" style="margin-top:12px">A reference shortest chain</div>${chainHTML(best || [])}`);
       }
       if (st.mode === "stump") {
+        if (st.useText) {
+          return `${tabs}<div class="g-card"><div class="eyebrow">Online Stump Me · ✨ Gemini</div><div class="g-prompt">Type any two Tamil actors</div>
+              <form class="g-form col" data-gform="ostump" autocomplete="off">
+                <input name="x" placeholder="First actor (e.g. Sowcar Janaki)" value="${esc(st.sx)}" ${st.checking ? "disabled" : ""} />
+                <input name="y" placeholder="Second actor (e.g. Yogi Babu)" value="${esc(st.sy)}" ${st.checking ? "disabled" : ""} />
+                <button class="btn btn-gold" ${st.checking ? "disabled" : ""}>${st.checking ? '<span class="spin"></span> Searching reel…' : "Connect them"}</button>
+              </form>
+            </div>
+            <button class="link-btn" data-g="reel" style="margin:-2px auto 12px" ${st.checking ? "disabled" : ""}>Switch to offline actor dropdowns</button>
+            ${st.spath === null ? `<div class="g-msg warn">${esc(st.stumpNote || "No verified film link found between those two!")}</div>`
+              : st.spath ? `<div class="g-reveal ok"><div class="eyebrow">${st.spath.length - 1} link${st.spath.length === 2 ? "" : "s"}</div>${chainHTML(st.spath)}${st.stumpNote ? `<p class="muted" style="margin:6px 0 0;font-size:13px">✨ ${esc(st.stumpNote)}</p>` : ""}</div>` : ""}`;
+        }
         const sel = (n, v) => `<select name="${n}">${ACTORS.map((x) => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>`;
         return `${tabs}<div class="g-card"><div class="eyebrow">Your challenge</div><div class="g-prompt">Name two stars. I'll link them.</div>
           <form class="g-form col" data-gform="stump">${sel("x", st.sx || "Sivaji Ganesan")}${sel("y", st.sy || "Sivakarthikeyan")}<button class="btn btn-gold">Connect them</button></form></div>
+          ${api.aiReady() ? `<button class="link-btn" data-g="textmode" style="margin:-2px auto 12px">Type any actor freely (Online AI)</button>` : ""}
           ${st.spath === null ? `<div class="g-msg warn">No link in my reel between those two. You stumped me!</div>` : st.spath ? `<div class="g-reveal ok"><div class="eyebrow">${st.spath.length - 1} link${st.spath.length === 2 ? "" : "s"}</div>${chainHTML(st.spath)}</div>` : ""}`;
       }
+
+      /* ---- Online Free-Text Solve Mode ---- */
+      if (st.useText) {
+        return `${tabs}${hud(`<b>${esc(st.a)}</b> → <b>${esc(st.b)}</b>`, `Online · any Tamil films`)}
+          <div class="g-card">
+            <div class="eyebrow">Explain your connection · ✨ Gemini</div>
+            <div class="g-prompt">${esc(st.a)} → ${esc(st.b)}</div>
+            <p class="g-note">Type how they connect using ANY real Tamil films (acting or cameo appearances count). Multiple valid routes are accepted!</p>
+            <form class="g-form col" data-gform="oconnect" autocomplete="off">
+              <textarea name="exp" rows="3" maxlength="700" placeholder="e.g. ${esc(st.a)} acted with Suriya in Aadhavan, and Suriya cameoed in Vikram with Vijay Sethupathi..." ${st.checking ? "disabled" : ""}>${esc(st.draft)}</textarea>
+              ${st.aiMsg ? `<div class="ai-msg ${st.aiTone || ""}">${st.aiMsg}</div>` : ""}
+              <button class="btn btn-gold" ${st.checking ? "disabled" : ""}>${st.checking ? '<span class="spin"></span> Verifying path…' : "Check my connection"}</button>
+            </form>
+          </div>
+          <div class="play-actions">
+            <button class="btn btn-ghost" data-g="reel" ${st.checking ? "disabled" : ""}>Offline film reel</button>
+            <button class="btn btn-ghost" data-g="giveup" ${st.checking ? "disabled" : ""}>Reveal a path</button>
+          </div>`;
+      }
+
+      /* ---- Offline Reel Mode (preserved unchanged) ---- */
       const cur = st.chain[st.chain.length - 1].actor;
       const used = new Set(st.chain.map((c) => c.film).filter(Boolean)), inChain = new Set(st.chain.map((c) => c.actor));
       let picker;
@@ -686,10 +1119,14 @@ window.GAMES_INIT = function (api) {
       return `${tabs}${hud(`<b>${esc(st.a)}</b> → <b>${esc(st.b)}</b>`, `Links ${st.chain.length - 1} · par ${st.par}`)}
         <div class="g-card">${chainHTML(st.chain)}${st.film ? `<div class="cx-pending">→ ${esc(st.film)} → ?</div>` : ""}<div class="cx-target">Target: <b>${esc(st.b)}</b></div></div>
         ${msgBox(st.msg)}${picker}
+        ${api.aiReady() ? `<button class="link-btn" data-g="textmode" style="margin-bottom:4px">Or type your own connection freely (Online AI)</button>` : ""}
         <div class="play-actions" style="grid-template-columns:1fr 1fr 1fr"><button class="btn btn-ghost" data-g="undo">Undo</button><button class="btn btn-ghost" data-g="hint">${ICON_BULB} Hint</button><button class="btn btn-ghost" data-g="giveup">Give up</button></div>`;
     },
     act(st, a, el) {
+      if (st.checking) return false;
       if (a === "mode") { st.mode = el.dataset.m; return; }
+      if (a === "reel") { st.useText = false; st.aiMsg = ""; return; }
+      if (a === "textmode") { st.useText = api.aiReady(); return; }
       if (a === "film") { st.film = el.dataset.f; st.msg = ""; api.sfx.tap(); return; }
       if (a === "star") {
         const s = el.dataset.s;
@@ -711,6 +1148,58 @@ window.GAMES_INIT = function (api) {
       if (a === "giveup") done(st, "degrees", { xp: 0, win: false });
     },
     submit(st, name, v) {
+      if (st.checking) return false;
+      if (name === "oconnect") {
+        const exp = String(v.exp || "").trim();
+        if (exp.length < 4) { api.toast("Write your connection path first"); return false; }
+        st.draft = exp; st.checking = true; st.aiMsg = "";
+        api.ai.cinemaConnect({ actorA: st.a, actorB: st.b, explanation: exp }).then((r) => {
+          if (!api.isActive(st) || st.over) return;
+          st.checking = false;
+          if (r.verdict === "correct") {
+            st.evalNote = r.feedback;
+            st.evalChain = r.summaryChain || exp;
+            const bonus = r.hops && r.hops <= st.par ? 60 : 25;
+            done(st, "degrees", { xp: 140 + bonus, win: true });
+          } else if (r.verdict === "close") {
+            st.aiMsg = "🔎 " + esc(r.feedback || "Almost there — complete the link to " + st.b + ".");
+            st.aiTone = "close";
+            api.sfx.clue();
+          } else {
+            st.aiMsg = "❌ " + esc(r.feedback || "One of those film links didn't check out factually. Try another path!");
+            st.aiTone = "bad";
+            api.sfx.wrong();
+          }
+          api.rerender();
+        }).catch((e) => {
+          if (!api.isActive(st)) return;
+          st.checking = false;
+          api.toast((e && e.message) || "Gemini connection hiccup — try offline reel or retry.");
+          api.rerender();
+        });
+        return true;
+      }
+      if (name === "ostump") {
+        const x = String(v.x || "").trim(), y = String(v.y || "").trim();
+        if (x.length < 2 || y.length < 2) { api.toast("Enter two Tamil actor names"); return false; }
+        st.sx = x; st.sy = y;
+        if (api.ai.norm(x) === api.ai.norm(y)) { st.spath = [{ actor: x, film: null }]; st.stumpNote = "Same actor!"; api.sfx.tap(); return; }
+        st.checking = true; st.stumpNote = "";
+        api.ai.cinemaStump({ actorA: x, actorB: y }).then((r) => {
+          if (!api.isActive(st)) return;
+          st.checking = false;
+          st.spath = r.connected && r.chain && r.chain.length >= 2 ? r.chain : null;
+          st.stumpNote = r.note || "";
+          api.sfx.tap();
+          api.rerender();
+        }).catch((e) => {
+          if (!api.isActive(st)) return;
+          st.checking = false;
+          api.toast((e && e.message) || "Couldn't reach Gemini");
+          api.rerender();
+        });
+        return true;
+      }
       st.sx = v.x; st.sy = v.y;
       st.spath = v.x === v.y ? [{ actor: v.x, film: null }] : chainBFS(v.x, v.y);
       api.sfx.tap();
