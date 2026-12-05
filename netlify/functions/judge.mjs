@@ -2,7 +2,7 @@
 // Set GEMINI_API_KEY (and optionally GEMINI_MODEL) in Netlify → Site configuration → Environment variables.
 // The app finds it automatically at /api/judge.
 
-const DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash"];
+const DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.8-flash"];
 const MODELS = () => [...new Set([process.env.GEMINI_MODEL, ...DEFAULT_MODELS].filter(Boolean))];
 const clip = (s, n) => String(s || "").slice(0, n);
 

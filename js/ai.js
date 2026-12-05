@@ -12,7 +12,7 @@
 window.AI = (function () {
   "use strict";
   const LS = "mm.gemini";
-  const DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash"];
+  const DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.8-flash"];
   const ENDPOINT = (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
   let proxy = false; // true once api/judge answers the ping
 

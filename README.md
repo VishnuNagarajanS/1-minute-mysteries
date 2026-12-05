@@ -39,7 +39,7 @@ When the phone is online and Gemini is set up, detective cases and the Songs, Em
 
 There are two ways to connect:
 
-1. **Your own key, on this phone only:** Profile → Gemini AI. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey), then tap Save & test. The key is saved only in this browser and is sent only to Google. You can change the model id there; the default is `gemini-3.8-flash`, with `gemini-flash-latest` as the fallback.
+1. **Your own key, on this phone only:** Profile → Gemini AI. Paste a key from [Google AI Studio](https://aistudio.google.com/apikey), then tap Save & test. The key is saved only in this browser and is sent only to Google. You can change the model id there; the default is `gemini-3.5-flash-lite` (fast enough for quick checks), with `gemini-flash-lite-latest` and `gemini-3.8-flash` as fallbacks.
 2. **A server key for everyone (Netlify):** `netlify/functions/judge.mjs` serves `/api/judge`. In Netlify → Site configuration → Environment variables, set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`). Deploy with Git or `netlify deploy`, because drag-and-drop deploys don't build functions. The app finds the proxy automatically, so players don't need a key.
 
 `js/ai.js` holds the client code. Exact answers (for example, the right film title) are accepted on the device without calling Gemini.
