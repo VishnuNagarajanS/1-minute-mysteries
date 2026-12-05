@@ -95,6 +95,7 @@
     xp: 0, solved: {}, failed: {}, wins: 0, attempts: 0, totalTime: 0,
     run: 0, bestRun: 0, noClue: 0, hardSolved: 0,
     days: { count: 0, last: null, best: 0 }, dailyDone: {}, ach: {}, games: {},
+    recent: [], levels: {},
     settings: { sound: true, haptics: true, relaxed: false, typed: true }, seen: {},
     onboarded: false,
   });
@@ -103,7 +104,12 @@
       const raw = JSON.parse(localStorage.getItem(KEY) || "null");
       if (!raw) return DEFAULT();
       const d = DEFAULT();
-      return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), days: Object.assign(d.days, raw.days) });
+      return Object.assign(d, raw, {
+        settings: Object.assign(d.settings, raw.settings),
+        days: Object.assign(d.days, raw.days),
+        recent: Array.isArray(raw.recent) ? raw.recent : [],
+        levels: raw.levels && typeof raw.levels === "object" ? raw.levels : {},
+      });
     } catch (e) { return DEFAULT(); }
   }
   let S = load();
@@ -205,10 +211,80 @@
     toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
   }
 
+  /* ---------------- Level progression & Recent games ---------------- */
+  function levelState(id) {
+    S.levels = S.levels || {};
+    const g = (games(), GBY[id]);
+    const maxLvl = g && g.levels ? g.levels.length : 6;
+    if (!S.levels[id]) {
+      let unlocked = 1;
+      const cleared = {};
+      if (id === "detective") {
+        const sc = solvedCount();
+        if (sc >= 1) { cleared[1] = { at: Date.now() }; unlocked = 2; }
+        if (sc >= 3 || CASES.some((c) => c.difficulty >= 2 && S.solved[c.id])) { cleared[2] = { at: Date.now() }; unlocked = 3; }
+        if (sc >= 8) { cleared[3] = { at: Date.now() }; unlocked = 4; }
+        if (sc >= 15 || CASES.some((c) => c.difficulty >= 3 && S.solved[c.id])) { cleared[4] = { at: Date.now() }; unlocked = 5; }
+        if (sc >= 30) { cleared[5] = { at: Date.now() }; unlocked = 6; }
+      } else {
+        const w = (S.games && S.games[id] && S.games[id].wins) || 0;
+        for (let k = 1; k <= Math.min(w, maxLvl - 1); k++) cleared[k] = { at: Date.now() };
+        unlocked = Math.min(maxLvl, 1 + w);
+      }
+      S.levels[id] = { unlocked, cleared };
+    }
+    const st = S.levels[id];
+    if (!st.cleared) st.cleared = {};
+    if (!st.unlocked || st.unlocked < 1) st.unlocked = 1;
+    if (st.unlocked > maxLvl) st.unlocked = maxLvl;
+    return st;
+  }
+  function unlockProgress(id, lvl, win, score) {
+    if (!id || !lvl) return { unlockedNext: null, nextLevel: null };
+    const g = (games(), GBY[id]);
+    const maxLvl = g && g.levels ? g.levels.length : 6;
+    const lst = levelState(id);
+    let unlockedNext = null;
+    if (win) {
+      const prev = lst.cleared[lvl];
+      lst.cleared[lvl] = { best: prev && prev.best != null ? prev.best : (score ?? 1), at: Date.now() };
+      if (lvl >= lst.unlocked && lvl < maxLvl) {
+        lst.unlocked = lvl + 1;
+        unlockedNext = lst.unlocked;
+      }
+    }
+    const nextLevel = lvl < maxLvl && lst.unlocked >= lvl + 1 ? lvl + 1 : null;
+    return { unlockedNext, nextLevel };
+  }
+  function recordRecent(id) {
+    if (!id) return;
+    S.recent = [id, ...(S.recent || []).filter((x) => x !== id)].slice(0, 8);
+    save();
+  }
+  function recentGamesList() {
+    games();
+    const raw = Array.isArray(S.recent) ? S.recent.slice() : [];
+    if (!raw.length) {
+      if (S.attempts > 0 || solvedCount() > 0) raw.push("detective");
+      for (const [id, st] of Object.entries(S.games || {})) {
+        if (st && st.plays > 0 && GBY[id] && !raw.includes(id)) raw.push(id);
+      }
+    }
+    return raw.map((id) => GBY[id]).filter(Boolean).slice(0, 6);
+  }
+  function detLevelCases(lvl) {
+    const g = (games(), GBY.detective);
+    const cfg = (g && g.levels && g.levels[lvl - 1]) || { d: Math.min(3, Math.ceil(lvl / 2)), half: lvl % 2 === 1 ? 1 : 2 };
+    const pool = CASES.filter((c) => c.difficulty === cfg.d);
+    const mid = Math.ceil(pool.length / 2);
+    const bucket = cfg.half === 1 ? pool.slice(0, mid) : pool.slice(mid);
+    return bucket.length ? bucket : pool;
+  }
+
   /* ---------------- UI state ---------------- */
   const app = $("#app");
   const tabbar = $("#tabbar");
-  const ui = { view: "home", returnTo: "home", cat: "all", diff: 0 };
+  const ui = { view: "home", returnTo: "home", cat: "all", diff: 0, homeCat: "all", levelGameId: null, levelSrc: "curated" };
   let play = null;
 
   function go(view) {
@@ -220,14 +296,16 @@
   function render() {
     const v = ui.view;
     const full = v === "play" || v === "game";
+    const activeTab = v === "levels" ? (ui.returnTo === "games" ? "games" : "home") : v;
     tabbar.classList.toggle("is-hidden", full);
     app.classList.toggle("no-tabbar", full);
-    $$(".tab", tabbar).forEach((b) => b.classList.toggle("is-active", b.dataset.tab === v));
+    $$(".tab", tabbar).forEach((b) => b.classList.toggle("is-active", b.dataset.tab === activeTab));
     if (v === "home") app.innerHTML = viewHome();
     else if (v === "cases") app.innerHTML = viewCases();
     else if (v === "profile") app.innerHTML = viewProfile();
     else if (v === "play") app.innerHTML = viewPlay();
     else if (v === "games") app.innerHTML = viewArcade();
+    else if (v === "levels") app.innerHTML = viewLevels();
     else if (v === "game") renderGame();
   }
 
@@ -239,6 +317,8 @@
     const streak = dayStreak();
     const next = nextUnattempted();
     const cat = CATS[d.category];
+    const allGames = games();
+    const recent = recentGamesList();
 
     let dailyFoot;
     if (ds === "new") {
@@ -248,6 +328,40 @@
       dailyFoot = `<span class="muted" style="font-size:13px">New case in <b class="gold">${untilMidnight()}</b></span>
         <span class="badge ${ds === "solved" ? "green" : "red"}">${ds === "solved" ? "Solved" : "Went cold"}</span>`;
     }
+
+    const recentSection = recent.length
+      ? `<div class="recent-rail">${recent.map((g) => {
+          const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
+          const clearedN = Object.keys(lst.cleared).length;
+          return `<button class="recent-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
+            <div class="rt-top"><span class="rt-ico">${g.icon}</span><span class="rt-lvl ${clearedN >= maxL ? "all" : ""}">${clearedN >= maxL ? `${maxL}/${maxL} ★` : `Lvl ${lst.unlocked}/${maxL}`}</span></div>
+            <div class="rt-name">${esc(g.name)}</div>
+            <div class="cat-bar"><i style="width:${Math.round((lst.unlocked / maxL) * 100)}%"></i></div>
+          </button>`;
+        }).join("")}</div>`
+      : `<div class="recent-empty">Tap any game below to start Level 1 — your recent games will show up right here.</div>`;
+
+    const gameChips = [
+      ["all", "All"],
+      ...GROUPS.map(([k, name]) => [k, k === "kolly" ? "Kollywood" : k === "duel" ? "Word & Logic" : "Trivia & Cases"]),
+    ].map(([k, label]) => `<button class="chip ${ui.homeCat === k ? "is-on" : ""}" data-act="hcat" data-cat="${k}">${label}</button>`).join("");
+
+    const shownGames = ui.homeCat === "all" ? allGames : allGames.filter((g) => g.group === ui.homeCat);
+    const gameCards = shownGames.map((g) => {
+      const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
+      const clearedN = Object.keys(lst.cleared).length;
+      const allOpen = clearedN >= maxL;
+      const stat = g.link
+        ? `${solvedCount()}/${N} cases`
+        : S.games[g.id] && S.games[g.id].plays ? `${S.games[g.id].plays} played` : `Level ${lst.unlocked} open`;
+      return `<button class="hg-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
+        <span class="hg-lvl ${allOpen ? "all" : ""}">${allOpen ? `★ ${maxL}/${maxL}` : `${lst.unlocked}/${maxL} 🔓`}</span>
+        <div class="hg-ico">${g.icon}</div>
+        <div class="hg-name">${esc(g.name)}</div>
+        <div class="hg-sub">${esc(stat)}</div>
+        <div class="cat-bar"><i style="width:${Math.round((clearedN / maxL) * 100)}%"></i></div>
+      </button>`;
+    }).join("");
 
     const cats = CAT_KEYS.map((k) => {
       const c = CATS[k], s = catSolved(k), t = catTotal(k);
@@ -294,11 +408,12 @@
         <button class="icon-btn" style="width:56px;height:56px;border-radius:18px" data-act="random" aria-label="Random case">${svg("shuffle")}</button>
       </div>
 
-      <button class="g-tile home-arcade" style="--c:#c08cff" data-tab="games">
-        <span class="g-ico">🎮</span>
-        <span class="g-txt"><b>Games Arcade</b><small>Kollywood quizzes, word duels, Wordle, code breaking & more</small><em>${games().length - 1} more games · earn rank XP</em></span>
-        ${svg("arrow")}
-      </button>
+      <div class="section-head"><h3 class="h-section">Recently played</h3><span class="muted" style="font-size:12px">${recent.length ? `${recent.length} recent` : "New"}</span></div>
+      ${recentSection}
+
+      <div class="section-head"><h3 class="h-section">All games</h3><button class="link" data-tab="games">${allGames.length} games</button></div>
+      <div class="chips" style="margin-bottom:10px">${gameChips}</div>
+      <div class="home-games-grid">${gameCards}</div>
 
       <div class="section-head"><h3 class="h-section">Case divisions</h3><button class="link" data-tab="cases">All ${N} files</button></div>
       <div class="cat-grid">${cats}</div>
@@ -458,18 +573,97 @@
     const all = games();
     const played = all.filter((g) => !g.link && S.games[g.id] && S.games[g.id].plays).length;
     const sections = GROUPS.map(([k, name, sub]) => {
-      const cards = all.filter((g) => g.group === k).map((g) => `<button class="g-tile" style="--c:${g.color}" data-act="game" data-id="${g.id}">
+      const cards = all.filter((g) => g.group === k).map((g) => {
+        const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
+        return `<button class="g-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
           <span class="g-ico">${g.icon}</span>
-          <span class="g-txt"><b>${esc(g.name)}</b><small>${esc(g.sub)}</small><em>${gameStat(g)}</em></span>
+          <span class="g-txt"><b>${esc(g.name)}</b><small>${esc(g.sub)}</small><em>${lst.unlocked}/${maxL} levels unlocked · ${gameStat(g)}</em></span>
           ${svg("arrow")}
-        </button>`).join("");
+        </button>`;
+      }).join("");
       return `<div class="section-head arc-head"><h3 class="h-section">${name}</h3><small>${sub}</small></div><div class="g-tiles">${cards}</div>`;
     }).join("");
     return `<div class="view">
       <div class="eyebrow" style="margin-top:6px">Arcade</div>
       <h1 class="h-display" style="margin:4px 0 4px">Games</h1>
-      <p class="muted" style="margin:0">${all.length} games · ${played} tried · every win earns rank XP</p>
+      <p class="muted" style="margin:0">${all.length} games · ${played} tried · tap any game to pick a level</p>
       ${sections}
+    </div>`;
+  }
+
+  function viewLevels() {
+    const g = (games(), GBY[ui.levelGameId]);
+    if (!g) return viewHome();
+    const grp = GROUPS.find((x) => x[0] === g.group);
+    const lst = levelState(g.id);
+    const lvls = g.levels || [{ level: 1, name: "Standard", d: 1, xp: 50, sub: g.sub, req: "" }];
+    const maxL = lvls.length;
+    const clearedN = Object.keys(lst.cleared).length;
+    const isQuiz = ["songs", "emoji", "dialogues", "plots", "truths", "odd"].includes(g.id);
+    const canAI = !!(navigator.onLine && window.AI && AI.ready());
+
+    const srcToggle = isQuiz && canAI
+      ? `<div class="seg" style="grid-template-columns:1fr 1fr;margin:12px 0 0">
+          <button class="${ui.levelSrc === "curated" ? "is-on" : ""}" data-act="lvlsrc" data-v="curated">Curated classics</button>
+          <button class="${ui.levelSrc === "ai" ? "is-on" : ""}" data-act="lvlsrc" data-v="ai">✨ Fresh Gemini AI</button>
+        </div>` : "";
+
+    const cards = lvls.map((L) => {
+      const unlocked = L.level <= lst.unlocked;
+      const cleared = !!lst.cleared[L.level];
+      const nextUp = unlocked && L.level === lst.unlocked && !cleared;
+      let sub = L.sub;
+      if (g.id === "detective") {
+        const b = detLevelCases(L.level);
+        const solvedB = b.filter((c) => S.solved[c.id]).length;
+        sub = `${DIFF[L.d]} · ${solvedB}/${b.length} solved`;
+      }
+      if (unlocked) {
+        return `<button class="lvl-card unlocked ${cleared ? "cleared" : ""} ${nextUp ? "next" : ""}" style="--c:${g.color}" data-act="playlvl" data-id="${g.id}" data-lvl="${L.level}">
+          <div class="lvl-top">
+            <span class="lvl-num">Level ${L.level}</span>
+            <span class="lvl-pill ${cleared ? "ok" : nextUp ? "go" : ""}">${cleared ? "✓ Cleared" : nextUp ? "▶ Current" : "Unlocked"}</span>
+          </div>
+          <div class="lvl-name">${esc(L.name)}</div>
+          <div class="lvl-sub">${esc(sub)}</div>
+          <div class="lvl-foot"><span class="xp-tag">${L.xp ? `+${L.xp} XP` : "Play"}</span><span class="lvl-go">Play →</span></div>
+        </button>`;
+      }
+      const req = L.req || `Clear Level ${L.level - 1} to unlock`;
+      return `<button class="lvl-card locked" data-act="lockedlvl" data-lvl="${L.level}" data-req="${esc(req)}">
+        <div class="lvl-top">
+          <span class="lvl-num">Level ${L.level}</span>
+          <span class="lvl-pill lock">🔒 Locked</span>
+        </div>
+        <div class="lvl-name">${esc(L.name)}</div>
+        <div class="lvl-sub">${esc(sub)}</div>
+        <div class="lvl-foot"><span class="lvl-req">🔒 ${esc(req)}</span></div>
+      </button>`;
+    }).join("");
+
+    return `<div class="view" style="--c:${g.color}">
+      <div class="play-top">
+        <button class="icon-btn" data-act="lvlback" aria-label="Back">${svg("back")}</button>
+        <div class="mid"><div class="eyebrow">${grp ? grp[1] : "Arcade"}</div><div style="font-weight:700;font-size:14px">${g.icon} ${esc(g.name)}</div></div>
+        <button class="icon-btn" data-act="lvlhelp" aria-label="How to play" style="font-family:var(--serif);font-weight:800;font-size:18px;color:var(--gold)">?</button>
+      </div>
+
+      <div class="lvl-hero">
+        <div class="lvl-hero-head">
+          <span class="g-ico" style="--c:${g.color}">${g.icon}</span>
+          <div>
+            <h2>${esc(g.name)}</h2>
+            <p class="muted" style="margin:2px 0 0;font-size:13px">${esc(g.sub)}</p>
+          </div>
+        </div>
+        <div class="xpbar" style="margin-top:12px"><i style="width:${Math.round((clearedN / maxL) * 100)}%"></i></div>
+        <div class="rank-meta" style="margin-top:6px"><span><b>${lst.unlocked}/${maxL}</b> levels unlocked</span><span><b>${clearedN}/${maxL}</b> cleared</span></div>
+        ${srcToggle}
+        ${g.link ? `<button class="btn btn-ghost btn-sm btn-block" style="margin-top:12px" data-tab="cases">${svg("folder")} Browse all ${N} Case Files</button>` : ""}
+      </div>
+
+      <div class="section-head" style="margin-top:18px"><h3 class="h-section">Levels</h3><span class="muted" style="font-size:12px">Tap unlocked levels to play</span></div>
+      <div class="lvl-grid">${cards}</div>
     </div>`;
   }
 
@@ -566,11 +760,12 @@
       if (r.score != null && (r.win || !r.low) && (g.best == null || (r.low ? r.score < g.best : r.score > g.best))) { newBest = g.best != null; g.best = r.score; }
       g.xp += xp;
       S.xp += xp;
+      const lvlProg = unlockProgress(id, r.level, r.win, r.score);
       const fresh = checkAch({});
       save();
       const after = rankOf(S.xp);
       if (fresh.length || after.i > before.i) setTimeout(() => SFX.unlockAch(), 900);
-      return { xp, newBest, fresh, promoted: after.i > before.i ? after : null };
+      return { xp, newBest, fresh, unlockedNext: lvlProg.unlockedNext, nextLevel: lvlProg.nextLevel, promoted: after.i > before.i ? after : null };
     },
     unlocks(r) {
       if (!r) return "";
@@ -581,18 +776,50 @@
     },
   };
 
-  function startGame(id) {
+  function openLevels(id) {
     const g = (games(), GBY[id]);
     if (!g) return;
+    closeOverlay();
+    if (gs && gs.g.stop) gs.g.stop(gs.st);
+    gs = null;
+    ui.levelGameId = id;
+    if (ui.view !== "levels") {
+      ui.returnTo = (ui.view === "play" || ui.view === "game") ? (ui.returnTo || "home") : ui.view;
+      history.pushState({ levels: id }, "");
+    }
+    ui.view = "levels";
+    SFX.tap();
+    haptic(8);
+    render();
+    app.scrollTop = 0;
+  }
+  function startDetectiveLevel(lvl) {
+    const lst = levelState("detective");
+    const safeLvl = Math.min(lst.unlocked, Math.max(1, +lvl || 1));
+    const bucket = detLevelCases(safeLvl);
+    const pool = bucket.filter((c) => statusOf(c) === "new");
+    const chosen = (pool.length ? pool : bucket)[Math.floor(Math.random() * (pool.length ? pool.length : bucket.length))];
+    if (chosen) startCase(chosen.id, { detLevel: safeLvl });
+  }
+  function startGame(id, level = 1, opts = {}) {
+    const g = (games(), GBY[id]);
+    if (!g) return;
+    const lst = levelState(id);
+    const maxL = g.levels ? g.levels.length : 6;
+    const safeLvl = Math.min(maxL, Math.min(lst.unlocked, Math.max(1, +level || 1)));
+    recordRecent(id);
     if (g.link) {
-      const next = nextUnattempted() || CASES[Math.floor(Math.random() * N)];
-      if (next) startCase(next.id);
+      startDetectiveLevel(safeLvl);
       return;
     }
     closeOverlay();
     if (gs && gs.g.stop) gs.g.stop(gs.st);
-    gs = { g, st: g.start(), fresh: true };
-    if (ui.view !== "game") { ui.returnTo = ui.view; history.pushState({ game: 1 }, ""); }
+    gs = { g, st: g.start(safeLvl, opts), fresh: true };
+    if (ui.view !== "game") {
+      if (ui.view === "levels") ui.gameReturnTo = "levels";
+      else { ui.returnTo = ui.view; ui.gameReturnTo = ui.view; }
+      history.pushState({ game: 1 }, "");
+    }
     ui.view = "game";
     render();
     app.scrollTop = 0;
@@ -621,11 +848,13 @@
     if (gs && gs.g.stop) gs.g.stop(gs.st);
     gs = null;
     closeOverlay();
-    go(ui.returnTo === "game" || ui.returnTo === "play" ? "games" : ui.returnTo || "games");
+    const target = ui.gameReturnTo === "levels" && ui.levelGameId ? "levels" : (ui.returnTo === "game" || ui.returnTo === "play" ? "home" : ui.returnTo || "home");
+    ui.gameReturnTo = null;
+    go(target);
   }
-  function gameHelp() {
-    if (!gs) return;
-    const g = gs.g;
+  function gameHelp(gameObj) {
+    const g = gameObj || (gs && gs.g);
+    if (!g) return;
     openOverlay(`<div class="sheet">
       <div class="grabber"></div>
       <h2 class="h-display" style="font-size:24px;margin-bottom:14px">${g.icon} ${esc(g.name)}</h2>
@@ -636,7 +865,13 @@
   function gameAct(el) {
     if (!gs) return;
     const a = el.dataset.g;
-    if (a === "again") { startGame(gs.g.id); return; }
+    if (a === "again") { startGame(gs.g.id, gs.st.level || 1, { src: gs.st.src }); return; }
+    if (a === "nextlvl") { startGame(gs.g.id, +el.dataset.lvl || ((gs.st.level || 1) + 1), { src: gs.st.src }); return; }
+    if (a === "levels") {
+      if (ui.gameReturnTo === "levels") history.back();
+      else { ui.gameReturnTo = "levels"; openLevels(gs.g.id); }
+      return;
+    }
     if (a === "exit") { history.back(); return; }
     if (!gs.g.act) return;
     const st = gs.st;
@@ -645,18 +880,23 @@
   }
 
   /* ---------------- Gameplay ---------------- */
-  function startCase(id) {
+  function startCase(id, opts = {}) {
     const c = BY_ID[id];
     if (!c) return;
     closeOverlay();
+    recordRecent("detective");
     const attempted = statusOf(c) !== "new";
+    const backTarget = opts.detLevel && ui.view === "levels" ? "levels" : (ui.view === "play" ? (ui.playReturnTo || ui.returnTo || "home") : ui.view);
+    if (ui.view !== "levels" && ui.view !== "play") ui.returnTo = ui.view;
+    ui.playReturnTo = backTarget;
     play = {
       c, order: shuffle([0, 1, 2, 3]), elapsed: 0, t0: 0, running: false, raf: 0,
       clue: false, done: false, modal: false, lastSec: null,
+      detLevel: opts.detLevel || null,
       practice: attempted, daily: c.id === dailyCase().id && !attempted,
       typed: typedMode(),
     };
-    if (ui.view !== "play") { ui.returnTo = ui.view; history.pushState({ play: 1 }, ""); }
+    if (ui.view !== "play") history.pushState({ play: 1 }, "");
     ui.view = "play";
     render();
     play.fresh = false;
@@ -897,13 +1137,14 @@
       delete S.failed[c.id];
       S.solved[c.id] = { p: 0, t: Math.round(t * 10) / 10, clue: play.clue, at: Date.now(), practice: true };
     }
+    const detProg = win ? unlockProgress("detective", play.detLevel || Math.min(6, Math.max(1, c.difficulty * 2 - 1)), true, 1) : { unlockedNext: null, nextLevel: null };
     fresh = checkAch({ win, t });
     save();
     const rankAfter = rankOf(S.xp);
-    showVerdict(result, pts, parts, fresh, rankAfter.i > rankBefore.i ? rankAfter : null);
+    showVerdict(result, pts, parts, fresh, rankAfter.i > rankBefore.i ? rankAfter : null, detProg);
   }
 
-  function showVerdict(result, pts, parts, fresh, promoted) {
+  function showVerdict(result, pts, parts, fresh, promoted, detProg = {}) {
     const c = play.c, win = result === "win";
     const late = play.timedOut;
     const stamp = win && late ? "SOLVED LATE" : win ? "CASE CLOSED" : result === "timeout" ? "TIME’S UP" : result === "gaveup" ? "CASE COLD" : "WRONG SUSPECT";
@@ -914,6 +1155,7 @@
       ? `Solved in <b>${fmtT(play.elapsed)}</b>${play.clue ? " with a clue" : ""}`
       : result === "timeout" ? "The trail went cold." : result === "gaveup" ? "You opened the sealed file." : "The real culprit walks free… for now.";
     const unlocks = [
+      detProg && detProg.unlockedNext ? `<div class="unlock"><div class="a-ico">🔓</div><div><div class="eyebrow gold">Level unlocked</div><b>Detective Level ${detProg.unlockedNext} is now open!</b></div></div>` : "",
       promoted ? `<div class="unlock"><div class="a-ico rank-emblem" style="width:44px;height:44px;border-radius:13px">${emblem(promoted.i)}</div><div><div class="eyebrow gold">Promotion</div><b>You’re now a ${promoted.name}!</b></div></div>` : "",
       ...fresh.map((a) => `<div class="unlock"><div class="a-ico">${svg(a.icon)}</div><div><div class="eyebrow gold">Commendation unlocked</div><b>${a.name}</b> <span class="muted" style="font-size:13px">· ${a.desc}</span></div></div>`),
     ].join("");
@@ -922,6 +1164,14 @@
       ? `<div class="breakdown"><span class="badge dim">${play.practice ? "Practice replay" : "Time ran out"} · no XP</span></div>`
       : `<div class="points"><b id="pts">0</b><span>XP</span></div>
          <div class="breakdown">${parts.map(([k, v]) => `<span class="badge ${v < 0 ? "red" : "dim"}">${k} ${v < 0 ? "−" + Math.abs(v) : "+" + v}</span>`).join("") || `<span class="badge dim">No XP this time</span>`}</div>`;
+
+    const primaryCaseBtn = play.detLevel
+      ? (detProg && detProg.unlockedNext
+        ? `<button class="btn btn-gold btn-block" data-act="playdet" data-lvl="${detProg.unlockedNext}">Play Level ${detProg.unlockedNext} ${svg("arrow")}</button>`
+        : `<button class="btn btn-gold btn-block" data-act="playdet" data-lvl="${play.detLevel}">Next Level ${play.detLevel} case ${svg("arrow")}</button>`)
+      : (next
+        ? `<button class="btn btn-gold btn-block" data-act="play" data-id="${next.id}">Next case ${caseNo(next)} ${svg("arrow")}</button>`
+        : `<button class="btn btn-gold btn-block" data-act="done">Every case attempted — back to HQ</button>`);
 
     openOverlay(`<div class="sheet verdict" role="dialog" aria-label="Verdict">
       <div class="grabber"></div>
@@ -937,10 +1187,10 @@
         <p>${esc(c.solution)}</p>
       </div>
       <div class="verdict-actions">
-        ${next ? `<button class="btn btn-gold btn-block" data-act="play" data-id="${next.id}">Next case ${caseNo(next)} ${svg("arrow")}</button>` : `<button class="btn btn-gold btn-block" data-act="done">Every case attempted — back to HQ</button>`}
+        ${primaryCaseBtn}
         <div class="row">
           <button class="btn btn-ghost" data-act="share">${svg("share")} Challenge</button>
-          <button class="btn btn-ghost" data-act="done">${ui.returnTo === "cases" ? "Case files" : "Home"}</button>
+          <button class="btn btn-ghost" data-act="done">${ui.playReturnTo === "levels" ? "All levels" : ui.returnTo === "cases" ? "Case files" : "Home"}</button>
         </div>
       </div>
     </div>`, { dismiss: false });
@@ -992,7 +1242,9 @@
     if (play) { cancelAnimationFrame(play.raf); play.running = false; }
     play = null;
     closeOverlay();
-    go(ui.returnTo || "home");
+    const target = ui.playReturnTo === "levels" && ui.levelGameId ? "levels" : (ui.returnTo || "home");
+    ui.playReturnTo = null;
+    go(target);
   }
 
   function shareCase() {
@@ -1107,7 +1359,21 @@
     const act = el.dataset.act;
     switch (act) {
       case "play": startCase(el.dataset.id); break;
-      case "game": startGame(el.dataset.id); break;
+      case "playdet": startDetectiveLevel(+el.dataset.lvl || 1); break;
+      case "levels": openLevels(el.dataset.id); break;
+      case "playlvl": startGame(el.dataset.id, +el.dataset.lvl || 1, { src: ui.levelSrc }); break;
+      case "lockedlvl":
+        el.classList.remove("shake");
+        void el.offsetWidth;
+        el.classList.add("shake");
+        haptic([20, 30, 20]);
+        toast("🔒 " + (el.dataset.req || "Complete the previous level to unlock"));
+        break;
+      case "lvlsrc": SFX.tap(); ui.levelSrc = el.dataset.v || "curated"; render(); break;
+      case "lvlhelp": gameHelp((games(), GBY[ui.levelGameId])); break;
+      case "lvlback": SFX.tap(); if (history.state && history.state.levels) history.back(); else go(ui.returnTo || "home"); break;
+      case "hcat": SFX.tap(); ui.homeCat = el.dataset.cat || "all"; render(); break;
+      case "game": openLevels(el.dataset.id); break;
       case "gexit": history.back(); break;
       case "ghelp": gameHelp(); break;
       case "random": {
@@ -1188,7 +1454,14 @@
     if (ui.view === "play") {
       if (play && !play.done) { history.pushState({ play: 1 }, ""); if (!play.modal) confirmQuit(); }
       else exitPlay();
-    } else if (root.innerHTML) closeOverlay();
+      return;
+    }
+    if (ui.view === "levels") {
+      if (root.innerHTML) closeOverlay();
+      else go(ui.returnTo || "home");
+      return;
+    }
+    if (root.innerHTML) closeOverlay();
   });
 
   document.addEventListener("keydown", (e) => {

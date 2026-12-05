@@ -21,21 +21,33 @@ window.GAMES_INIT = function (api) {
   function done(st, id, r) {
     st.over = true;
     st.win = !!r.win;
-    st.res = api.finish(id, r);
+    st.res = api.finish(id, Object.assign({ level: st.level || 1 }, r));
     if (r.win) { api.sfx.correct(); api.haptic([18, 40, 18]); setTimeout(api.confetti, 250); } else { api.sfx.wrong(); api.haptic([60, 40, 60]); }
   }
   function endHTML(st, stamp, title, body = "") {
     const r = st.res || { xp: 0 };
+    const lvl = st.level || 1;
+    const unlockBanner = r.unlockedNext
+      ? `<div class="unlock"><div class="a-ico">🔓</div><div><div class="eyebrow gold">Level unlocked</div><b>Level ${r.unlockedNext} is now open!</b></div></div>`
+      : "";
+    const primaryBtn = r.nextLevel
+      ? `<button class="btn btn-gold btn-block" data-g="nextlvl" data-lvl="${r.nextLevel}">Play Level ${r.nextLevel} →</button>
+         <button class="btn btn-ghost btn-block" data-g="again">Replay Level ${lvl}</button>`
+      : `<button class="btn btn-gold btn-block" data-g="again">Play Level ${lvl} again</button>`;
     return `<div class="g-end">
       <div class="stamp ${st.win ? "win" : "lose"}">${stamp}</div>
       <div class="g-end-title">${title}</div>
       ${body}
       <div class="points"><b>+${r.xp}</b><span>XP</span></div>
       ${r.newBest ? `<div style="margin:-2px 0 12px"><span class="badge gold">New personal best</span></div>` : ""}
+      ${unlockBanner}
       ${api.unlocks(r)}
       <div class="verdict-actions" style="margin-top:8px">
-        <button class="btn btn-gold btn-block" data-g="again">Play again</button>
-        <button class="btn btn-ghost btn-block" data-g="exit">Back to arcade</button>
+        ${primaryBtn}
+        <div class="row">
+          <button class="btn btn-ghost" data-g="levels">All levels</button>
+          <button class="btn btn-ghost" data-g="exit">Done</button>
+        </div>
       </div></div>`;
   }
   const hud = (left, right) => `<div class="g-hud"><span>${left}</span><span>${right}</span></div>`;
@@ -43,17 +55,76 @@ window.GAMES_INIT = function (api) {
   const yesNo = (v) => (v ? "Yes" : "No");
 
   /* ==========================================================
-     Quiz engine with Easy / Moderate / Hard selector & Live Gemini
+     Quiz engine with 6-Level progression & Live Gemini
      games 1, 2, 3, 10, 11, 12
      ========================================================== */
+  function levelSlice(bank, lvl) {
+    const d = Math.min(3, Math.max(1, Math.ceil((lvl || 1) / 2)));
+    const all = bank.filter((x) => (x.d || 1) === d);
+    const mid = Math.ceil(all.length / 2);
+    const half = (lvl || 1) % 2 === 1 ? all.slice(0, mid) : all.slice(mid);
+    return half.length ? half : all;
+  }
   function quiz(meta, cfg) {
+    const passNeed = Math.ceil(cfg.count * 0.6);
+    const levels = (cfg.levels || [
+      "Easy I", "Easy II", "Moderate I", "Moderate II", "Hard I", "Hard II"
+    ]).map((name, idx) => {
+      const lvl = idx + 1;
+      const d = Math.ceil(lvl / 2);
+      const count = levelSlice(cfg.bank, lvl).length;
+      return {
+        level: lvl,
+        name,
+        d,
+        xp: DIFF_XP[d] * cfg.count,
+        sub: `${DIFF_NAMES[d]} · ${cfg.count} rounds (${count} in bank)`,
+        req: lvl === 1 ? "" : `Score ${passNeed}/${cfg.count} on Level ${lvl - 1} to unlock`,
+      };
+    });
     return Object.assign({}, meta, {
-      start() {
-        return {
-          d: null, qs: null, loading: false, src: "curated", fromAI: false,
+      levels,
+      start(level = 1, opts = {}) {
+        const lvl = Math.min(levels.length, Math.max(1, +level || 1));
+        const d = Math.ceil(lvl / 2);
+        const st = {
+          level: lvl, d, qs: null, loading: false, loadingMsg: "", src: opts.src || "curated", fromAI: false,
           i: 0, score: 0, pts: 0, step: 0, picks: [], hinted: false, revealed: false,
           log: [], typed: api.typed(), useOpts: false, checking: false, aiMsg: "", draft: "",
         };
+        const pool = levelSlice(cfg.bank, lvl);
+        const unseen = api.unseenCount(`${meta.id}:L${lvl}`, pool, cfg.keyFn);
+        const wantAI = api.aiReady() && (st.src === "ai" || unseen === 0);
+        if (wantAI) {
+          st.loading = true;
+          st.pendingAI = true;
+          st.loadingMsg = unseen === 0 && st.src !== "ai"
+            ? `Level ${lvl} bank cleared! ✨ Generating fresh ${DIFF_NAMES[d]} questions with Gemini…`
+            : `✨ Crafting fresh Level ${lvl} (${DIFF_NAMES[d]}) questions with Gemini…`;
+        } else {
+          this.launchCurated(st, lvl);
+        }
+        return st;
+      },
+      mount(st) {
+        if (!st.pendingAI || !st.loading) return;
+        st.pendingAI = false;
+        api.ai.generateQuiz({
+          game: meta.id,
+          difficulty: DIFF_NAMES[st.d],
+          count: cfg.count,
+          exclude: api.seenKeys(meta.id),
+        }).then((gen) => {
+          if (!api.isActive(st) || !st.loading) return;
+          st.fromAI = gen && gen.length > 0;
+          this.launchCurated(st, st.level, gen || []);
+          api.rerender();
+        }).catch(() => {
+          if (!api.isActive(st) || !st.loading) return;
+          api.toast("Gemini was busy — using curated questions instead.");
+          this.launchCurated(st, st.level);
+          api.rerender();
+        });
       },
       typing(st) { const q = st.qs && st.qs[st.i]; return !!(q && st.typed && q.typed && !st.useOpts); },
       xpBase(st) { return DIFF_XP[st.d || 1] || 25; },
@@ -71,83 +142,35 @@ window.GAMES_INIT = function (api) {
         st.log.push({ ok, label: q.label });
         st.revealed = true;
       },
-      launchCurated(st, d, extraItems = []) {
-        const tier = cfg.bank.filter((x) => (x.d || 1) === d);
+      launchCurated(st, lvl, extraItems = []) {
+        const pool = levelSlice(cfg.bank, lvl);
         const need = Math.max(0, cfg.count - extraItems.length);
-        const rawCurated = need > 0 ? api.fresh(`${meta.id}:${d}`, tier, need, cfg.keyFn, cfg.movieFn) : [];
+        const rawCurated = need > 0 ? api.fresh(`${meta.id}:L${lvl}`, pool, need, cfg.keyFn, cfg.movieFn) : [];
         const items = [...extraItems, ...rawCurated];
         if (extraItems.length) {
-          api.markSeen(`${meta.id}:${d}`, extraItems.map(cfg.keyFn));
+          api.markSeen(`${meta.id}:L${lvl}`, extraItems.map(cfg.keyFn));
           if (cfg.movieFn) extraItems.forEach((x) => api.markMovie(cfg.movieFn(x)));
         }
         st.qs = items.map((x) => cfg.map(x, items));
         st.loading = false;
       },
       beginTier(st, d) {
-        st.d = d;
-        const tier = cfg.bank.filter((x) => (x.d || 1) === d);
-        const unseen = api.unseenCount(`${meta.id}:${d}`, tier, cfg.keyFn);
-        const wantAI = api.aiReady() && (st.src === "ai" || unseen === 0);
-        if (!wantAI) {
-          this.launchCurated(st, d);
-          return true;
-        }
-        st.loading = true;
-        const autoEmpty = unseen === 0 && st.src !== "ai";
-        st.loadingMsg = autoEmpty
-          ? `All curated ${DIFF_NAMES[d]} questions cleared! ✨ Generating fresh ${DIFF_NAMES[d]} questions with Gemini…`
-          : `✨ Crafting fresh ${DIFF_NAMES[d]} questions with Gemini…`;
-        api.ai.generateQuiz({
-          game: meta.id,
-          difficulty: DIFF_NAMES[d],
-          count: cfg.count,
-          exclude: api.seenKeys(meta.id),
-        }).then((gen) => {
-          if (!api.isActive(st) || !st.loading) return;
-          st.fromAI = gen && gen.length > 0;
-          this.launchCurated(st, d, gen || []);
-          api.rerender();
-        }).catch(() => {
-          if (!api.isActive(st) || !st.loading) return;
-          api.toast("Gemini was busy — using curated questions instead.");
-          this.launchCurated(st, d);
-          api.rerender();
-        });
+        const lvl = d === 1 ? 1 : d === 2 ? 3 : 5;
+        st.level = lvl; st.d = Math.ceil(lvl / 2);
+        this.launchCurated(st, lvl);
         return true;
       },
       render(st) {
         if (st.loading) {
           return `<div class="g-card" style="text-align:center;padding:28px 18px">
-            <div class="eyebrow">${DIFF_NAMES[st.d]} mode</div>
+            <div class="eyebrow">Level ${st.level} · ${DIFF_NAMES[st.d]}</div>
             <div class="g-prompt" style="margin-top:10px"><span class="spin" style="width:18px;height:18px"></span></div>
             <p class="muted" style="margin:12px 0 0">${esc(st.loadingMsg)}</p>
           </div>`;
         }
-        if (!st.qs) {
-          const canAI = api.aiReady();
-          const srcBar = canAI ? `<div class="seg" style="grid-template-columns:1fr 1fr;margin:0 0 14px">
-              <button class="${st.src === "curated" ? "is-on" : ""}" data-g="src" data-v="curated">Curated classics</button>
-              <button class="${st.src === "ai" ? "is-on" : ""}" data-g="src" data-v="ai">✨ Fresh Gemini AI</button>
-            </div>` : "";
-          const tiers = [1, 2, 3].map((d) => {
-            const total = cfg.bank.filter((x) => (x.d || 1) === d).length;
-            const unseen = api.unseenCount(`${meta.id}:${d}`, cfg.bank.filter((x) => (x.d || 1) === d), cfg.keyFn);
-            const subTxt = st.src === "ai" && canAI
-              ? `${cfg.diffs[d]} · Gemini live generation`
-              : `${cfg.diffs[d]} · ${unseen ? `${unseen}/${total} unseen` : canAI ? "Bank cleared → AI fresh ready" : `${total} replay ready`}`;
-            return `<button class="opt diff-opt" data-g="diff" data-d="${d}">
-              <span class="key">${d}</span>
-              <span><b>${DIFF_NAMES[d]}</b><small class="opt-sub">${esc(subTxt)}</small></span>
-              <span class="xp-tag">${DIFF_XP[d]} XP</span>
-            </button>`;
-          }).join("");
-          return `<div class="g-card"><div class="eyebrow">Choose difficulty</div><div class="g-prompt">${esc(meta.name)}</div>
-              <p class="g-note">${esc(meta.sub)}.${api.typed() ? " Online typed mode active (+50% XP bonus)." : ""}</p>
-            </div>${srcBar}<div class="diff-pick">${tiers}</div>`;
-        }
         if (st.over) {
           const recap = `<div class="g-recap">${st.log.map((l) => `<div class="${l.ok ? "ok" : "bad"}"><i>${l.ok ? "✓" : "✗"}</i><span>${l.label}</span></div>`).join("")}</div>`;
-          return endHTML(st, `${st.score}/${st.qs.length}`, `${DIFF_NAMES[st.d]} · ${meta.name}`, recap);
+          return endHTML(st, `${st.score}/${st.qs.length}`, `Level ${st.level} · ${DIFF_NAMES[st.d]}`, recap);
         }
         const q = st.qs[st.i];
         const steps = q.steps.slice(0, st.step + 1).map((s, si) => {
@@ -173,7 +196,7 @@ window.GAMES_INIT = function (api) {
           </form>
           <button class="link-btn" data-g="opts" ${st.checking ? "disabled" : ""}>Show options instead (half points)</button>` : "";
         const typedReveal = st.typedInfo ? `<div class="muted" style="font-size:13px;margin-bottom:6px">You typed: “${esc(st.typedInfo.guess)}”${st.typedInfo.feedback ? `<br>✨ ${esc(st.typedInfo.feedback)}` : ""}</div>` : "";
-        return `${hud(`<b>${DIFF_NAMES[st.d]}</b> · Round ${st.i + 1} / ${st.qs.length}`, `Score <b>${st.score}</b>`)}
+        return `${hud(`<b>Lvl ${st.level} · ${DIFF_NAMES[st.d]}</b> · Round ${st.i + 1}/${st.qs.length}`, `Score <b>${st.score}</b>`)}
           <div class="g-card"><div class="eyebrow">${q.kicker}${st.fromAI ? " · ✨ Gemini" : ""}</div><div class="g-prompt ${q.big ? "big" : ""}">${q.prompt}</div></div>
           ${hintBox}${typing ? typedBox : steps}
           ${st.revealed
@@ -182,8 +205,6 @@ window.GAMES_INIT = function (api) {
             : q.hint && !st.hinted ? `<button class="btn btn-ghost btn-block" style="margin-top:14px" data-g="hint">${ICON_BULB} Hint <span class="muted" style="font-weight:500">−50%</span></button>` : ""}`;
       },
       act(st, a, el) {
-        if (a === "src") { st.src = el.dataset.v; return; }
-        if (a === "diff") { this.beginTier(st, +el.dataset.d); return; }
         if (!st.qs || st.loading) return false;
         const q = st.qs[st.i];
         if (a === "hint") { st.hinted = true; api.sfx.clue(); return; }
@@ -198,7 +219,7 @@ window.GAMES_INIT = function (api) {
         }
         if (a === "next") {
           if (st.i < st.qs.length - 1) { Object.assign(st, { i: st.i + 1, step: 0, picks: [], hinted: false, revealed: false, useOpts: false, freeOpts: false, aiMsg: "", draft: "", typedInfo: null }); api.top(); return; }
-          done(st, meta.id, { xp: st.pts, win: st.score >= Math.ceil(st.qs.length * 0.6), score: st.score });
+          done(st, meta.id, { xp: st.pts, win: st.score >= passNeed, score: st.score });
         }
       },
       submit(st, name, v) {
@@ -221,8 +242,7 @@ window.GAMES_INIT = function (api) {
         });
       },
       key(st, k) {
-        if (st.over || st.loading) return false;
-        if (!st.qs) { if (["1", "2", "3"].includes(k)) { this.beginTier(st, +k); return true; } return false; }
+        if (st.over || st.loading || !st.qs) return false;
         if (this.typing(st) && !st.revealed) return false;
         const map = { 1: 0, 2: 1, 3: 2, 4: 3, a: 0, b: 1, c: 2, d: 3 };
         const kk = k.toLowerCase();
@@ -246,6 +266,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "Read a natural literal English translation of a Tamil song title or iconic line.", "Online, type the song title (+50% XP) or switch to 4 options. Hints halve points.", "6 rounds per game. Songs won't repeat until you clear that tier."],
   }, {
     bank: D.songs, count: 6, keyFn: (x) => x.song, movieFn: (x) => x.movie,
+    levels: ["Chartbusters I", "Chartbusters II", "Poetic Hooks I", "Poetic Hooks II", "Deep Verses I", "Deep Verses II"],
     diffs: { 1: "Popular pure-Tamil hooks", 2: "Poetic opening phrases", 3: "Charanam & deep metaphors" },
     map(s, batch) {
       const pool = [...D.songs, ...batch].filter((x) => x.song !== s.song);
@@ -266,6 +287,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "Every 4-emoji set maps to real plot elements, roles, or twists of a Tamil film.", "Online, type the movie title for +50% XP, or switch to options.", "6 rounds per game."],
   }, {
     bank: D.emoji, count: 6, keyFn: (x) => x.m, movieFn: (x) => x.m,
+    levels: ["Mass Hits I", "Mass Hits II", "Plot Beats I", "Plot Beats II", "Brain Twisters I", "Brain Twisters II"],
     diffs: { 1: "Clear visual hooks", 2: "Four plot beats combined", 3: "Lateral & twisted clues" },
     map(x, batch) {
       const pool = [...MOVIES, ...batch.map((b) => b.m)];
@@ -284,6 +306,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "Vadivelu, Goundamani-Senthil, Vivek, Santhanam & co. translated into simple, natural literal English.", "Online, type the original line (Tanglish is fine!) for +50% XP.", "6 rounds per game."],
   }, {
     bank: D.dialogues, count: 6, keyFn: (x) => x.ta, movieFn: (x) => x.movie,
+    levels: ["Meme Classics I", "Meme Classics II", "Comedy Setups I", "Comedy Setups II", "Deep Cuts I", "Deep Cuts II"],
     diffs: { 1: "Popular everyday punchlines", 2: "Funny setups & idioms", 3: "Tricky literal translations" },
     map(d, batch) {
       const pool = [...D.dialogues, ...batch].filter((x) => x.ta !== d.ta);
@@ -304,6 +327,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "A real Tamil film's story reframed sideways without obvious names or spoilers.", "Hard mode hides behind sub-plots & deadpan twists—think past the surface!", "6 rounds per game with zero duplicate movies."],
   }, {
     bank: D.plots, count: 6, keyFn: (x) => x.m, movieFn: (x) => x.m,
+    levels: ["Blockbusters I", "Blockbusters II", "Twisted Plots I", "Twisted Plots II", "Clever Disguises I", "Clever Disguises II"],
     diffs: { 1: "Playful blockbuster reframings", 2: "Sideways without keywords", 3: "Sneaky chat-style disguises" },
     map(x, batch) {
       const pool = [...MOVIES, ...batch.map((b) => b.m)];
@@ -322,6 +346,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "Two statements are factually true; one is an invented bluff.", "Call out the 1 lie.", "5 rounds per game."],
   }, {
     bank: D.truths, count: 5, keyFn: (x) => x.l,
+    levels: ["Pop Culture I", "Pop Culture II", "Strange Facts I", "Strange Facts II", "Secret Records I", "Secret Records II"],
     diffs: { 1: "Clear pop-culture myths", 2: "Surprising science & film facts", 3: "Wild records & history bluffs" },
     map(x) {
       const opts = shuffle([...x.t, x.l]);
@@ -339,6 +364,7 @@ window.GAMES_INIT = function (api) {
     how: ["Pick Easy, Moderate, or Hard before starting.", "Three items share one exact rule, while one doesn't belong.", "Moderate & Hard mix shared directors, stars, and composers so superficial guesses fail.", "6 rounds per game. Online, explain both the odd item and why!"],
   }, {
     bank: D.odd, count: 6, keyFn: (x) => x.items.slice().sort().join("|"),
+    levels: ["Clear Splits I", "Clear Splits II", "Director Traps I", "Director Traps II", "Kollywood Deep I", "Kollywood Deep II"],
     diffs: { 1: "Clear film & trivia splits", 2: "Director / hero / composer traps", 3: "Deep Kollywood & sports links" },
     map(x) {
       const items = shuffle(x.items.slice());
@@ -396,22 +422,46 @@ window.GAMES_INIT = function (api) {
   }
   const oneOff = (a, b) => a.length === b.length && [...a].filter((ch, i) => ch !== b[i]).length === 1;
   const PAIRS = [["rice", "food"], ["cold", "warm"], ["head", "tail"], ["love", "hate"], ["work", "play"], ["fish", "bird"], ["lion", "bear"], ["hand", "foot"], ["rain", "snow"], ["moon", "star"], ["milk", "cake"], ["wolf", "lamb"], ["boat", "ship"], ["gold", "mine"], ["fire", "cold"], ["sand", "rock"], ["wind", "rain"], ["book", "page"], ["poor", "rich"], ["slow", "fast"], ["dark", "glow"], ["hide", "seek"]];
-  function ladderPuzzle() {
+  function ladderPuzzle(minPar = 3, maxPar = 7) {
     for (const [a, b] of shuffle(PAIRS.slice())) {
       const p = wpath(a, b);
-      if (p && p.length - 1 >= 3 && p.length - 1 <= 7) return { a, b, par: p.length - 1 };
+      if (p && p.length - 1 >= minPar && p.length - 1 <= maxPar) return { a, b, par: p.length - 1 };
     }
     const all = [...W4];
-    for (let t = 0; t < 50; t++) {
-      const a = pick(all), b = pick(all), p = wpath(a, b);
-      if (p && p.length - 1 >= 4 && p.length - 1 <= 6) return { a, b, par: p.length - 1 };
+    for (let t = 0; t < 30; t++) {
+      const a = pick(all);
+      const prev = new Map([[a, null]]), dist = new Map([[a, 0]]), q = [a];
+      const hits = [];
+      while (q.length) {
+        const w = q.shift(), d = dist.get(w);
+        if (d >= minPar && d <= maxPar) hits.push({ a, b: w, par: d });
+        if (d >= maxPar) continue;
+        for (const n of nbrs(w)) {
+          if (prev.has(n)) continue;
+          prev.set(n, w); dist.set(n, d + 1); q.push(n);
+        }
+      }
+      if (hits.length) return pick(hits);
     }
     return { a: "rice", b: "food", par: 7 };
   }
+  const LADDER_LVLS = [
+    { level: 1, name: "Short Hop", d: 1, min: 3, max: 3, xp: 90, sub: "Easy · 3-step word bridge", req: "" },
+    { level: 2, name: "Quick Bridge", d: 1, min: 4, max: 4, xp: 110, sub: "Easy · 4-step word bridge", req: "Finish Level 1 to unlock" },
+    { level: 3, name: "City Crossing", d: 2, min: 5, max: 5, xp: 130, sub: "Moderate · 5-step word bridge", req: "Finish Level 2 to unlock" },
+    { level: 4, name: "Valley Span", d: 2, min: 5, max: 6, xp: 150, sub: "Moderate · 5–6 step bridge", req: "Finish Level 3 to unlock" },
+    { level: 5, name: "Mountain Pass", d: 3, min: 6, max: 6, xp: 170, sub: "Hard · 6-step word bridge", req: "Finish Level 4 to unlock" },
+    { level: 6, name: "Summit Climb", d: 3, min: 6, max: 7, xp: 200, sub: "Hard · 6–7 step master bridge", req: "Finish Level 5 to unlock" },
+  ];
   const gLadder = {
     id: "ladder", name: "4-Letter Word Ladder", group: "duel", icon: "🪜", color: "#5ec8e5", sub: "Build a word bridge, one letter a turn",
+    levels: LADDER_LVLS,
     how: ["Get from the start word to the target word.", "You and I take turns. Each turn changes exactly one letter to make a real 4-letter word.", "Letters keep their positions: no rearranging, adding or dropping.", "Reach the target in as few steps as you can. Par is the shortest possible bridge."],
-    start() { const p = ladderPuzzle(); return { a: p.a, b: p.b, par: p.par, chain: [{ w: p.a, who: "start" }], turn: "you", msg: "", pending: null, hints: 0 }; },
+    start(level = 1) {
+      const cfg = LADDER_LVLS[Math.min(LADDER_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      const p = ladderPuzzle(cfg.min, cfg.max);
+      return { level: cfg.level, a: p.a, b: p.b, par: p.par, chain: [{ w: p.a, who: "start" }], turn: "you", msg: "", pending: null, hints: 0 };
+    },
     render(st) {
       const rows = st.chain.map((c, i) => {
         const prev = i ? st.chain[i - 1].w : null;
@@ -487,25 +537,38 @@ window.GAMES_INIT = function (api) {
     mult: { t: (n) => `Is it a multiple of ${n}?`, f: (x, n) => x % n === 0 },
     guess: { t: (n) => `Is it ${n}?`, f: (x, n) => x === n },
   };
+  const NUM_LVLS = [
+    { level: 1, name: "Sprint 1–25", d: 1, max: 25, xp: 90, sub: "Easy · Range 1 to 25", req: "" },
+    { level: 2, name: "Warm-Up 1–50", d: 1, max: 50, xp: 120, sub: "Easy · Range 1 to 50", req: "Win Level 1 to unlock" },
+    { level: 3, name: "Classic 1–100", d: 2, max: 100, xp: 150, sub: "Moderate · Range 1 to 100", req: "Win Level 2 to unlock" },
+    { level: 4, name: "Wide Scan 1–250", d: 2, max: 250, xp: 190, sub: "Moderate · Range 1 to 250", req: "Win Level 3 to unlock" },
+    { level: 5, name: "High Stakes 1–500", d: 3, max: 500, xp: 230, sub: "Hard · Range 1 to 500", req: "Win Level 4 to unlock" },
+    { level: 6, name: "Grand Vault 1–1000", d: 3, max: 1000, xp: 280, sub: "Hard · Range 1 to 1000", req: "Win Level 5 to unlock" },
+  ];
   const gNumber = {
-    id: "number", name: "1–100 Number Duel", group: "duel", icon: "🔢", color: "#e0b453", sub: "Race to find each other's number",
-    how: ["We each lock a secret number from 1 to 100.", "Fair-play seal: I show my number × 13 + 7 upfront, so you can check after the reveal that I didn't change it.", "Each turn, ask one yes/no question or make an exact guess. Then answer mine honestly.", "First to guess the other's exact number wins."],
-    start() { const mine = 1 + Math.floor(Math.random() * 100); return { mine, yours: null, turn: "you", log: [], myC: range(1, 100), yourC: range(1, 100), ask: null, qt: "gt" }; },
+    id: "number", name: "Number Guessing Duel", group: "duel", icon: "🔢", color: "#e0b453", sub: "Race to find each other's secret number",
+    levels: NUM_LVLS,
+    how: ["We each lock a secret number in the level's range (1–25 up to 1–1000).", "Fair-play seal: I show my number × 13 + 7 upfront, so you can check after the reveal that I didn't change it.", "Each turn, ask one yes/no question or make an exact guess. Then answer mine honestly.", "First to guess the other's exact number wins."],
+    start(level = 1) {
+      const cfg = NUM_LVLS[Math.min(NUM_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      const mine = 1 + Math.floor(Math.random() * cfg.max);
+      return { level: cfg.level, max: cfg.max, baseXp: cfg.xp, mine, yours: null, turn: "you", log: [], myC: range(1, cfg.max), yourC: range(1, cfg.max), ask: null, qt: "gt" };
+    },
     render(st) {
       const logHTML = st.log.length ? `<div class="g-log">${st.log.map((l) => `<div class="${l.who}"><span>${l.who === "you" ? "You" : "Me"}</span><span>${esc(l.q)}</span><b>${l.a}</b></div>`).join("")}</div>` : "";
       if (st.over) return endHTML(st, st.win ? "YOU WIN" : "I WIN", st.win ? `You found my number in ${st.log.filter((l) => l.who === "you").length} questions` : `I found your ${st.yours}`,
         `<div class="g-seal">My number was <b>${st.mine}</b> · check: ${st.mine} × 13 + 7 = <b>${seal(st.mine)}</b> ✓</div>${logHTML}`);
-      if (st.yours == null) return `<div class="g-card"><div class="eyebrow">Step 1</div><div class="g-prompt">Lock your secret number</div>
+      if (st.yours == null) return `<div class="g-card"><div class="eyebrow">Level ${st.level} · 1–${st.max}</div><div class="g-prompt">Lock your secret number</div>
           <p class="muted" style="margin:6px 0 0">I won't peek: the app only uses it to keep both of us honest.</p></div>
         <div class="g-seal">🔒 My seal: <b>#${seal(st.mine)}</b></div>
-        <form class="g-form" data-gform="lock" autocomplete="off"><input name="n" type="number" min="1" max="100" inputmode="numeric" placeholder="1–100" data-autofocus /><button class="btn btn-gold">Lock it</button></form>`;
+        <form class="g-form" data-gform="lock" autocomplete="off"><input name="n" type="number" min="1" max="${st.max}" inputmode="numeric" placeholder="1–${st.max}" data-autofocus /><button class="btn btn-gold">Lock it</button></form>`;
       const qtOpts = [["gt", "Greater than…"], ["lt", "Less than…"], ["even", "Is it even?"], ["mult", "Multiple of…"], ["guess", "Guess exactly…"]].map(([k, t]) => `<option value="${k}" ${st.qt === k ? "selected" : ""}>${t}</option>`).join("");
-      return `${hud(`🔒 My seal <b>#${seal(st.mine)}</b>`, `Your number: <b>${st.yours}</b>`)}
+      return `${hud(`🔒 Seal <b>#${seal(st.mine)}</b> · Lvl ${st.level} (1–${st.max})`, `Your number: <b>${st.yours}</b>`)}
         <div class="g-meters"><div><b>${st.yourC.length}</b><span>numbers mine could still be</span></div><div><b>${st.myC.length}</b><span>numbers yours could still be</span></div></div>
         ${st.turn === "you" ? `<div class="g-card"><div class="eyebrow">Your turn</div><div class="g-prompt">Ask me one question</div>
             <form class="g-form col" data-gform="ask" autocomplete="off">
               <select name="t">${qtOpts}</select>
-              <input name="n" type="number" min="1" max="100" inputmode="numeric" placeholder="Number" ${st.qt === "even" ? "disabled" : ""} data-autofocus />
+              <input name="n" type="number" min="1" max="${st.max}" inputmode="numeric" placeholder="1–${st.max}" ${st.qt === "even" ? "disabled" : ""} data-autofocus />
               <button class="btn btn-gold">Ask</button></form></div>`
           : st.ask ? `<div class="g-card"><div class="eyebrow">My turn</div><div class="g-prompt">${esc(st.ask.text)}</div>
             <div class="row2"><button class="btn btn-gold" data-g="ans" data-v="1">Yes</button><button class="btn btn-ghost" data-g="ans" data-v="0">No</button></div></div>`
@@ -515,17 +578,17 @@ window.GAMES_INIT = function (api) {
     submit(st, name, v) {
       if (name === "lock") {
         const n = Math.round(+v.n);
-        if (!(n >= 1 && n <= 100)) { api.toast("Pick a whole number from 1 to 100"); return false; }
+        if (!(n >= 1 && n <= st.max)) { api.toast(`Pick a whole number from 1 to ${st.max}`); return false; }
         st.yours = n; api.sfx.stamp(); return;
       }
       const t = v.t || st.qt, n = Math.round(+v.n);
       st.qt = t;
-      if (t !== "even" && !(n >= 1 && n <= 100)) { api.toast("Enter a number from 1 to 100"); return false; }
+      if (t !== "even" && !(n >= 1 && n <= st.max)) { api.toast(`Enter a number from 1 to ${st.max}`); return false; }
       if (t === "mult" && n < 2) { api.toast("Use a number of 2 or more"); return false; }
       const yes = NQ[t].f(st.mine, n);
       st.log.unshift({ who: "you", q: NQ[t].t(n), a: yesNo(yes) });
       st.yourC = st.yourC.filter((x) => NQ[t].f(x, n) === yes);
-      if (t === "guess" && yes) { done(st, "number", { xp: 150, win: true, score: st.log.filter((l) => l.who === "you").length, low: true }); return; }
+      if (t === "guess" && yes) { done(st, "number", { xp: st.baseXp || 150, win: true, score: st.log.filter((l) => l.who === "you").length, low: true }); return; }
       st.turn = "me";
       api.later(st, () => this.think(st), 600);
     },
@@ -560,19 +623,29 @@ window.GAMES_INIT = function (api) {
   const MAX_20Q = 20;
   const RECENT_20Q = [];
 
+  const Q20_LVLS = [
+    { level: 1, name: "Beginner Duel", d: 1, maxQ: 20, xp: 120, sub: "Easy · 20 questions limit", req: "" },
+    { level: 2, name: "Sharp Sleuth", d: 1, maxQ: 16, xp: 150, sub: "Easy · 16 questions limit", req: "Win Level 1 to unlock" },
+    { level: 3, name: "Focused Hunt", d: 2, maxQ: 14, xp: 180, sub: "Moderate · 14 questions limit", req: "Win Level 2 to unlock" },
+    { level: 4, name: "Tight Grid", d: 2, maxQ: 12, xp: 210, sub: "Moderate · 12 questions limit", req: "Win Level 3 to unlock" },
+    { level: 5, name: "Speed Unmask", d: 3, maxQ: 10, xp: 250, sub: "Hard · 10 questions limit", req: "Win Level 4 to unlock" },
+    { level: 6, name: "Master Mind", d: 3, maxQ: 8, xp: 300, sub: "Hard · Only 8 questions!", req: "Win Level 5 to unlock" },
+  ];
   const g20 = {
-    id: "twenty", name: "20 Questions Duel", group: "duel", icon: "⭐", color: "#ff9f5a", sub: "Unmask each other's Tamil star within 20 questions",
+    id: "twenty", name: "20 Questions Duel", group: "duel", icon: "⭐", color: "#ff9f5a", sub: "Unmask each other's Tamil star within the question cap",
+    levels: Q20_LVLS,
     how: [
-      "Online with Gemini: type ANY Tamil actor/actress manually, ask your own free-form Yes/No questions, and answer Gemini's dynamic detective questions inside a 20-question limit.",
+      "Online with Gemini: type ANY Tamil actor/actress manually, ask your own free-form Yes/No questions, and answer Gemini's dynamic detective questions inside the level's question cap.",
       "Offline (or switched to Offline Mode): pick from the app's curated list of " + STARS.length + " stars and use preset filter questions.",
       "Fair-play seal: my star's initials are sealed upfront (each letter's position × 13 + 7).",
-      "First player to guess the other's secret star inside 20 questions wins!",
+      "First player to guess the other's secret star inside the limit wins!",
     ],
-    start() {
+    start(level = 1) {
+      const cfg = Q20_LVLS[Math.min(Q20_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
       const online = api.aiReady();
-      if (!online) return { mode: "offline", mine: pick(STARS), yours: null, turn: "you", log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false };
+      if (!online) return { level: cfg.level, maxQ: cfg.maxQ, baseXp: cfg.xp, mode: "offline", mine: pick(STARS), yours: null, turn: "you", youQs: 0, meQs: 0, log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false };
       return {
-        mode: "online", picking: true, mineName: null, seal: "", yoursName: null,
+        level: cfg.level, maxQ: cfg.maxQ, baseXp: cfg.xp, mode: "online", picking: true, mineName: null, seal: "", yoursName: null,
         turn: "you", youQs: 0, meQs: 0, log: [], aiHist: [], ask: null, busy: false, msg: "", outOfQs: false,
       };
     },
@@ -596,23 +669,24 @@ window.GAMES_INIT = function (api) {
       });
     },
     toOffline(st) {
-      Object.assign(st, { mode: "offline", picking: false, mine: pick(STARS), yours: null, turn: "you", log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false, busy: false, msg: "" });
+      Object.assign(st, { mode: "offline", picking: false, mine: pick(STARS), yours: null, turn: "you", youQs: 0, meQs: 0, log: [], myC: STARS.slice(), yourC: STARS.slice(), myAsked: new Set(), ask: null, show: false, busy: false, msg: "" });
     },
     render(st) {
+      const cap = st.maxQ || MAX_20Q;
       const logHTML = st.log.length ? `<div class="g-log">${st.log.map((l) => `<div class="${l.who}"><span>${l.who === "you" ? "You" : "Me"}</span><span>${esc(l.q)}</span><b>${esc(l.a)}</b></div>`).join("")}</div>` : "";
       if (st.mode === "online") {
         if (st.over) {
-          const title = st.outOfQs ? `Out of 20 questions! My star was ${esc(st.mineName)}`
+          const title = st.outOfQs ? `Out of ${cap} questions! My star was ${esc(st.mineName)}`
             : st.win ? `You unmasked ${esc(st.mineName)} in ${st.youQs} questions!` : `I guessed your ${esc(st.yoursName)} in ${st.meQs} questions!`;
-          return endHTML(st, st.win ? "YOU WIN" : st.outOfQs ? "20/20 LIMIT" : "I WIN", title,
+          return endHTML(st, st.win ? "YOU WIN" : st.outOfQs ? `${cap}/${cap} LIMIT` : "I WIN", title,
             `<div class="g-seal">My star: <b>${esc(st.mineName)}</b> → <b>#${st.seal}</b> ✓<br><span class="muted">Your star: <b>${esc(st.yoursName)}</b></span></div>${logHTML}`);
         }
         if (st.picking) {
-          return `<div class="g-card" style="text-align:center"><div class="eyebrow">Online Duel · Gemini</div>
+          return `<div class="g-card" style="text-align:center"><div class="eyebrow">Level ${st.level || 1} · Online Duel · ✨ Gemini</div>
             <div class="g-prompt"><span class="spin"></span> Locking my secret Tamil star…</div></div>`;
         }
         if (!st.yoursName) {
-          return `<div class="g-card"><div class="eyebrow">Online · Step 1</div><div class="g-prompt">Type any Tamil star</div>
+          return `<div class="g-card"><div class="eyebrow">Level ${st.level || 1} (${cap} Q limit) · Step 1</div><div class="g-prompt">Type any Tamil star</div>
               <p class="g-note">Enter any actor, actress, comedian, or veteran star. Gemini checks it fairly without letting me peek.</p></div>
             <div class="g-seal">🔒 My seal: <b>#${st.seal}</b></div>
             ${msgBox(st.msg, "warn")}
@@ -622,12 +696,12 @@ window.GAMES_INIT = function (api) {
             </form>
             <button class="link-btn" data-g="gooffline" ${st.busy ? "disabled" : ""}>Switch to offline ${STARS.length}-star list</button>`;
         }
-        const youLeft = MAX_20Q - st.youQs, meLeft = MAX_20Q - st.meQs;
-        return `${hud(`🔒 <b>#${st.seal}</b>`, `Your star: <b>${esc(st.yoursName)}</b>`)}
-          <div class="g-meters"><div><b>${youLeft}<span style="font-size:13px;color:var(--text-3)">/${MAX_20Q}</span></b><span>your questions left</span></div><div><b>${meLeft}<span style="font-size:13px;color:var(--text-3)">/${MAX_20Q}</span></b><span>my questions left</span></div></div>
+        const youLeft = cap - st.youQs, meLeft = cap - st.meQs;
+        return `${hud(`🔒 <b>#${st.seal}</b> · Lvl ${st.level || 1}`, `Your star: <b>${esc(st.yoursName)}</b>`)}
+          <div class="g-meters"><div><b>${youLeft}<span style="font-size:13px;color:var(--text-3)">/${cap}</span></b><span>your questions left</span></div><div><b>${meLeft}<span style="font-size:13px;color:var(--text-3)">/${cap}</span></b><span>my questions left</span></div></div>
           ${msgBox(st.msg, "warn")}
           ${st.turn === "you" ? `<div class="g-card">
-              <div class="eyebrow">Your turn ${st.youQs + 1}/${MAX_20Q} · ✨ Ask anything</div>
+              <div class="eyebrow">Your turn ${st.youQs + 1}/${cap} · ✨ Ask anything</div>
               ${st.busy ? `<div class="g-msg" style="margin:10px 0 0"><span class="spin"></span> Checking with Gemini…</div>` : `
               <form class="g-form" data-gform="oask" autocomplete="off" style="margin-top:10px">
                 <input name="q" placeholder="Any Yes/No question (e.g. Shared screen with Kamal?)" data-autofocus />
@@ -639,7 +713,7 @@ window.GAMES_INIT = function (api) {
                 <button class="btn btn-ghost">Guess</button>
               </form>`}
             </div>`
-            : st.ask ? `<div class="g-card"><div class="eyebrow">My turn ${st.meQs + 1}/${MAX_20Q} · ✨ Gemini</div><div class="g-prompt">${esc(st.ask.text)}</div>
+            : st.ask ? `<div class="g-card"><div class="eyebrow">My turn ${st.meQs + 1}/${cap} · ✨ Gemini</div><div class="g-prompt">${esc(st.ask.text)}</div>
               ${st.busy ? `<div class="g-msg" style="margin-top:10px"><span class="spin"></span> Checking…</div>` : `
               <div class="row2"><button class="btn btn-gold" data-g="oans" data-v="1">Yes</button><button class="btn btn-ghost" data-g="oans" data-v="0">No</button></div>`}
             </div>`
@@ -651,16 +725,18 @@ window.GAMES_INIT = function (api) {
       const sealStr = sealLetters(initials(st.mine.name));
       if (st.over) {
         const facts = SQ.map((q) => `<div><span>${esc(q.q)}</span><b>${yesNo(sAns(st.mine, q.k))}</b></div>`).join("");
-        return endHTML(st, st.win ? "YOU WIN" : "I WIN", st.win ? `You unmasked ${esc(st.mine.name)}!` : `I guessed ${esc(st.yours.name)}`,
+        const title = st.outOfQs ? `Out of ${cap} questions! My star was ${esc(st.mine.name)}`
+          : st.win ? `You unmasked ${esc(st.mine.name)}!` : `I guessed ${esc(st.yours.name)}`;
+        return endHTML(st, st.win ? "YOU WIN" : st.outOfQs ? `${cap}/${cap} LIMIT` : "I WIN", title,
           `<div class="g-seal">My star: <b>${esc(st.mine.name)}</b> · initials ${initials(st.mine.name).split("").join(", ")} → <b>#${sealStr}</b> ✓</div><details class="g-facts"><summary>My file on ${esc(st.mine.name)}</summary>${facts}</details>${logHTML}`);
       }
       if (!st.yours) {
-        return `<div class="g-card"><div class="eyebrow">Step 1</div><div class="g-prompt">Pick your secret star</div><p class="muted" style="margin:6px 0 0">The app checks your answers against its files, so neither of us can bluff.</p></div>
+        return `<div class="g-card"><div class="eyebrow">Level ${st.level || 1} (${cap} Q limit) · Step 1</div><div class="g-prompt">Pick your secret star</div><p class="muted" style="margin:6px 0 0">The app checks your answers against its files, so neither of us can bluff.</p></div>
           <div class="g-seal">🔒 My seal: <b>#${sealStr}</b></div>
           <form class="g-form col" data-gform="lock"><select name="s">${STARS.map((s) => s.name).sort().map((n) => `<option>${esc(n)}</option>`).join("")}</select><button class="btn btn-gold">Lock my star</button></form>`;
       }
       const askable = SQ.filter((q) => !st.log.some((l) => l.who === "you" && l.k === q.k));
-      return `${hud(`🔒 <b>#${sealStr}</b>`, `You picked <b>${esc(st.yours.name)}</b>`)}
+      return `${hud(`🔒 <b>#${sealStr}</b> · Lvl ${st.level || 1} (${cap - (st.youQs || 0)} left)`, `You picked <b>${esc(st.yours.name)}</b>`)}
         <div class="g-meters"><button data-g="sus"><b>${st.yourC.length}</b><span>stars mine could be · ${st.show ? "hide" : "show"}</span></button><div><b>${st.myC.length}</b><span>stars yours could be</span></div></div>
         ${st.show ? `<div class="g-sus">${st.yourC.map((s) => `<span class="g-tag">${esc(s.name)}</span>`).join(" ")}</div>` : ""}
         ${st.turn === "you" ? `<div class="g-card"><div class="eyebrow">Your turn · ask</div>
@@ -673,14 +749,15 @@ window.GAMES_INIT = function (api) {
         ${logHTML}`;
     },
     onlineNextTurn(st) {
-      if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) {
+      const cap = st.maxQ || MAX_20Q;
+      if (st.youQs >= cap && st.meQs >= cap) {
         st.outOfQs = true;
         done(st, "twenty", { xp: 35, win: false });
         return;
       }
-      if (st.meQs >= MAX_20Q) { st.turn = "you"; return; }
+      if (st.meQs >= cap) { st.turn = "you"; return; }
       st.turn = "me"; st.ask = null; st.msg = "";
-      api.ai.q20Next({ history: st.aiHist, questionsLeft: MAX_20Q - st.meQs }).then((r) => {
+      api.ai.q20Next({ history: st.aiHist, questionsLeft: cap - st.meQs }).then((r) => {
         if (!api.isActive(st) || st.over || st.turn !== "me") return;
         st.ask = { type: r.type, text: r.text, target: r.target || "" };
         api.rerender();
@@ -721,7 +798,7 @@ window.GAMES_INIT = function (api) {
           if (name === "oguess" && api.ai.norm(text) === api.ai.norm(st.mineName)) {
             st.youQs++;
             st.log.unshift({ who: "you", q: query, a: "Yes! 🎉" });
-            done(st, "twenty", { xp: 180, win: true, score: st.youQs, low: true });
+            done(st, "twenty", { xp: st.baseXp || 180, win: true, score: st.youQs, low: true });
             return true;
           }
           st.busy = true; st.msg = "";
@@ -737,7 +814,7 @@ window.GAMES_INIT = function (api) {
             st.youQs++;
             if (r.outcome === "guess_win") {
               st.log.unshift({ who: "you", q: query, a: "Yes! 🎉" });
-              done(st, "twenty", { xp: 180, win: true, score: st.youQs, low: true });
+              done(st, "twenty", { xp: st.baseXp || 180, win: true, score: st.youQs, low: true });
               api.rerender();
               return;
             }
@@ -762,8 +839,10 @@ window.GAMES_INIT = function (api) {
         const g = STAR_BY[v.s];
         if (!g) return false;
         const yes = g === st.mine;
+        st.youQs = (st.youQs || 0) + 1;
         st.log.unshift({ who: "you", q: `Is it ${g.name}?`, a: yesNo(yes) });
-        if (yes) { done(st, "twenty", { xp: 150, win: true, score: st.log.filter((l) => l.who === "you").length, low: true }); return; }
+        if (yes) { done(st, "twenty", { xp: st.baseXp || 150, win: true, score: st.youQs, low: true }); return; }
+        if (st.youQs >= (st.maxQ || MAX_20Q) && st.meQs >= (st.maxQ || MAX_20Q)) { st.outOfQs = true; done(st, "twenty", { xp: 25, win: false }); return; }
         st.yourC = st.yourC.filter((s) => s !== g);
         this.myTurn(st);
       }
@@ -817,7 +896,8 @@ window.GAMES_INIT = function (api) {
           st.log.unshift({ who: "me", q: st.ask.text, a: "No" });
           st.aiHist.push(`Q: ${st.ask.text} -> A: No`);
           st.ask = null;
-          if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
+          const cap = st.maxQ || MAX_20Q;
+          if (st.youQs >= cap && st.meQs >= cap) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
           st.turn = "you";
           return;
         }
@@ -831,7 +911,8 @@ window.GAMES_INIT = function (api) {
           st.log.unshift({ who: "me", q: st.ask.text, a: ansTxt });
           st.aiHist.push(`Q: ${st.ask.text} -> A: ${ansTxt}`);
           st.ask = null;
-          if (st.youQs >= MAX_20Q && st.meQs >= MAX_20Q) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
+          const cap = st.maxQ || MAX_20Q;
+          if (st.youQs >= cap && st.meQs >= cap) { st.outOfQs = true; done(st, "twenty", { xp: 35, win: false }); return; }
           st.turn = "you";
           api.rerender();
         }).catch(() => {
@@ -842,7 +923,8 @@ window.GAMES_INIT = function (api) {
           st.log.unshift({ who: "me", q: st.ask.text, a: ansTxt });
           st.aiHist.push(`Q: ${st.ask.text} -> A: ${ansTxt}`);
           st.ask = null;
-          st.turn = st.youQs >= MAX_20Q && st.meQs >= MAX_20Q ? (st.outOfQs = true, done(st, "twenty", { xp: 35, win: false }), "you") : "you";
+          const cap = st.maxQ || MAX_20Q;
+          st.turn = st.youQs >= cap && st.meQs >= cap ? (st.outOfQs = true, done(st, "twenty", { xp: 35, win: false }), "you") : "you";
           api.rerender();
         });
         return true;
@@ -851,6 +933,7 @@ window.GAMES_INIT = function (api) {
       if (a === "sus") { st.show = !st.show; return; }
       if (a === "ask" && st.turn === "you") {
         const q = SQ.find((x) => x.k === el.dataset.k), yes = sAns(st.mine, q.k);
+        st.youQs = (st.youQs || 0) + 1;
         st.log.unshift({ who: "you", k: q.k, q: q.q, a: yesNo(yes) });
         st.yourC = st.yourC.filter((s) => sAns(s, q.k) === yes);
         this.myTurn(st);
@@ -858,9 +941,10 @@ window.GAMES_INIT = function (api) {
       }
       if (a === "ans" && st.ask) {
         const said = el.dataset.v === "1";
+        st.meQs = (st.meQs || 0) + 1;
         if (st.ask.guess) {
           const truth = st.ask.guess === st.yours;
-          if (said !== truth) { api.toast(`You locked ${st.yours.name}. Answer honestly!`); return false; }
+          if (said !== truth) { st.meQs--; api.toast(`You locked ${st.yours.name}. Answer honestly!`); return false; }
           st.log.unshift({ who: "me", q: st.ask.text, a: yesNo(said) });
           if (truth) { done(st, "twenty", { xp: 25, win: false }); return; }
           st.myC = st.myC.filter((s) => s !== st.ask.guess);
@@ -871,7 +955,10 @@ window.GAMES_INIT = function (api) {
           st.myAsked.add(st.ask.k);
           st.myC = st.myC.filter((s) => sAns(s, st.ask.k) === truth);
         }
-        st.ask = null; st.turn = "you";
+        st.ask = null;
+        const cap = st.maxQ || MAX_20Q;
+        if ((st.youQs || 0) >= cap && st.meQs >= cap) { st.outOfQs = true; done(st, "twenty", { xp: 25, win: false }); return; }
+        st.turn = "you";
       }
     },
   };
@@ -888,36 +975,58 @@ window.GAMES_INIT = function (api) {
     return res;
   }
   const KB = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+  const WD_LVLS = [
+    { level: 1, name: "Warm-Up", d: 1, maxRows: 7, strict: false, xp: 100, sub: "Easy · 7 guesses allowed", req: "" },
+    { level: 2, name: "Classic", d: 1, maxRows: 6, strict: false, xp: 130, sub: "Easy · 6 guesses allowed", req: "Solve Level 1 to unlock" },
+    { level: 3, name: "Sharp Mind", d: 2, maxRows: 5, strict: false, xp: 165, sub: "Moderate · 5 guesses allowed", req: "Solve Level 2 to unlock" },
+    { level: 4, name: "Strict Mode", d: 2, maxRows: 5, strict: true, xp: 200, sub: "Moderate · 5 tries, must reuse clues", req: "Solve Level 3 to unlock" },
+    { level: 5, name: "Blitz", d: 3, maxRows: 4, strict: false, xp: 240, sub: "Hard · Only 4 guesses!", req: "Solve Level 4 to unlock" },
+    { level: 6, name: "Grandmaster", d: 3, maxRows: 4, strict: true, xp: 300, sub: "Hard · 4 tries, strict clues", req: "Solve Level 5 to unlock" },
+  ];
   const gWordle = {
-    id: "wordle", name: "5-Letter Wordle", group: "duel", icon: "🟩", color: "#3ecf8e", sub: "Six tries at a hidden word",
-    how: ["I lock a common 5-letter word and show its seal: each letter's alphabet position × 13 + 7.", "You get 6 guesses. Words I don't know get a free redo.", "🟩 right letter, right spot · 🟨 right letter, wrong spot · ⬜ not in the word."],
-    start() { return { secret: pick(A5), rows: [], cur: "", keys: {}, shake: false, redos: 0 }; },
+    id: "wordle", name: "5-Letter Wordle", group: "duel", icon: "🟩", color: "#3ecf8e", sub: "Guess the hidden 5-letter word",
+    levels: WD_LVLS,
+    how: ["I lock a common 5-letter word and show its seal: each letter's alphabet position × 13 + 7.", "Your level sets how many guesses you get (4 to 7) and whether revealed hints stay mandatory.", "🟩 right letter, right spot · 🟨 right letter, wrong spot · ⬜ not in the word."],
+    start(level = 1) {
+      const cfg = WD_LVLS[Math.min(WD_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      return { level: cfg.level, maxRows: cfg.maxRows, strict: cfg.strict, baseXp: cfg.xp, secret: pick(A5), rows: [], cur: "", keys: {}, shake: false, redos: 0 };
+    },
     render(st) {
+      const maxRows = st.maxRows || 6;
       const rowHTML = (w, res, cls = "") => `<div class="wd-row ${cls}">${range(0, 4).map((i) => `<i class="${res ? res[i] : w[i] ? "f" : ""}">${w[i] || ""}</i>`).join("")}</div>`;
-      const board = range(0, 5).map((r) => st.rows[r] ? rowHTML(st.rows[r].w, st.rows[r].res) : r === st.rows.length && !st.over ? rowHTML(st.cur, null, st.shake ? "shake" : "") : rowHTML("", null)).join("");
+      const board = range(0, maxRows - 1).map((r) => st.rows[r] ? rowHTML(st.rows[r].w, st.rows[r].res) : r === st.rows.length && !st.over ? rowHTML(st.cur, null, st.shake ? "shake" : "") : rowHTML("", null)).join("");
       st.shake = false;
       const sealStr = sealLetters(st.secret);
       if (st.over) {
         const grid = st.rows.map((r) => r.res.map((x) => ({ g: "🟩", y: "🟨", b: "⬜" }[x])).join("")).join("<br>");
-        return endHTML(st, st.win ? `${st.rows.length}/6` : "X/6", `The word was ${st.secret.toUpperCase()}`,
+        return endHTML(st, st.win ? `${st.rows.length}/${maxRows}` : `X/${maxRows}`, `The word was ${st.secret.toUpperCase()}`,
           `<div class="wd-board small">${board}</div><div class="g-seal">Seal check: ${st.secret.toUpperCase().split("").join("-")} → <b>#${sealStr}</b> ✓</div><p class="muted" style="font-size:20px;line-height:1.1">${grid}</p>`);
       }
       const kb = KB.map((row, ri) => `<div class="kb-row">${ri === 2 ? `<button class="kb wide" data-g="k" data-k="enter">Enter</button>` : ""}${[...row].map((ch) => `<button class="kb ${st.keys[ch] || ""}" data-g="k" data-k="${ch}">${ch}</button>`).join("")}${ri === 2 ? `<button class="kb wide" data-g="k" data-k="back">⌫</button>` : ""}</div>`).join("");
-      return `${hud(`🔒 <b>#${sealStr}</b>`, `Guess ${Math.min(6, st.rows.length + 1)} / 6`)}<div class="wd-board">${board}</div><div class="kb-wrap">${kb}</div>`;
+      return `${hud(`🔒 <b>#${sealStr}</b> · Lvl ${st.level || 1}${st.strict ? " Strict" : ""}`, `Guess ${Math.min(maxRows, st.rows.length + 1)} / ${maxRows}`)}<div class="wd-board">${board}</div><div class="kb-wrap">${kb}</div>`;
     },
     press(st, k) {
       if (st.over) return false;
+      const maxRows = st.maxRows || 6;
       if (k === "enter") {
         if (st.cur.length < 5) { st.shake = true; api.toast("Not enough letters"); return true; }
         if (!V5.has(st.cur)) { st.shake = true; st.redos++; api.toast("Not in my word list. Free redo!"); return true; }
+        if (st.strict && st.rows.length) {
+          for (const row of st.rows) {
+            for (let i = 0; i < 5; i++) {
+              if (row.res[i] === "g" && st.cur[i] !== row.w[i]) { st.shake = true; api.toast(`Strict mode: slot ${i + 1} must stay ${row.w[i].toUpperCase()}`); return true; }
+              if (row.res[i] === "y" && !st.cur.includes(row.w[i])) { st.shake = true; api.toast(`Strict mode: word must include ${row.w[i].toUpperCase()}`); return true; }
+            }
+          }
+        }
         const res = scoreWord(st.cur, st.secret);
         st.rows.push({ w: st.cur, res });
         const rank = { b: 1, y: 2, g: 3 };
         [...st.cur].forEach((ch, i) => { if (!st.keys[ch] || rank[res[i]] > rank[st.keys[ch]]) st.keys[ch] = res[i]; });
         const won = st.cur === st.secret;
         st.cur = "";
-        if (won) done(st, "wordle", { xp: 40 + (7 - st.rows.length) * 25, win: true, score: st.rows.length, low: true });
-        else if (st.rows.length >= 6) done(st, "wordle", { xp: 10, win: false });
+        if (won) done(st, "wordle", { xp: (st.baseXp || 80) + (maxRows - st.rows.length) * 20, win: true, score: st.rows.length, low: true });
+        else if (st.rows.length >= maxRows) done(st, "wordle", { xp: 10, win: false });
         else api.sfx.tap();
         return true;
       }
@@ -933,58 +1042,77 @@ window.GAMES_INIT = function (api) {
      8 · 4-Digit Code Breaker (Bulls & Cows)
      ========================================================== */
   const ALLCODES = (() => { const out = []; for (let n = 0; n <= 9999; n++) { const s = String(n).padStart(4, "0"); if (new Set(s).size === 4) out.push(s); } return out; })();
-  const bc = (g, s) => { let b = 0, c = 0; for (let i = 0; i < 4; i++) { if (g[i] === s[i]) b++; else if (s.includes(g[i])) c++; } return [b, c]; };
+  const CODES3 = (() => { const out = []; for (let n = 0; n <= 999; n++) { const s = String(n).padStart(3, "0"); if (new Set(s).size === 3) out.push(s); } return out; })();
+  const bc = (g, s) => { let b = 0, c = 0; for (let i = 0; i < s.length; i++) { if (g[i] === s[i]) b++; else if (s.includes(g[i])) c++; } return [b, c]; };
   const fb = (b, c) => `${"🔥".repeat(b)}${"🟡".repeat(c)}` || "—";
+  const BULL_LVLS = [
+    { level: 1, name: "Cadet 3-Digit", d: 1, digits: 3, maxTries: 10, xp: 110, sub: "Easy · 3 unique digits, 10 tries", req: "" },
+    { level: 2, name: "Rookie Vault", d: 1, digits: 4, maxTries: 12, xp: 140, sub: "Easy · 4 unique digits, 12 tries", req: "Crack Level 1 to unlock" },
+    { level: 3, name: "Standard Safe", d: 2, digits: 4, maxTries: 10, xp: 170, sub: "Moderate · 4 unique digits, 10 tries", req: "Crack Level 2 to unlock" },
+    { level: 4, name: "Tight Lock", d: 2, digits: 4, maxTries: 8, xp: 210, sub: "Moderate · 4 unique digits, 8 tries", req: "Crack Level 3 to unlock" },
+    { level: 5, name: "Master Vault", d: 3, digits: 4, maxTries: 7, xp: 250, sub: "Hard · 4 unique digits, 7 tries", req: "Crack Level 4 to unlock" },
+    { level: 6, name: "Grand Safe", d: 3, digits: 4, maxTries: 6, xp: 300, sub: "Hard · Only 6 tries!", req: "Crack Level 5 to unlock" },
+  ];
   const gBulls = {
-    id: "bulls", name: "4-Digit Code Breaker", group: "duel", icon: "🔐", color: "#ff6b7a", sub: "Bulls & cows with digits",
-    how: ["The code is 4 different digits (0–9, no repeats). Guesses with repeats get a free redo.", "🔥 = right digit, right position · 🟡 = right digit, wrong position. You only get the counts, not which ones.", "Crack mine (sealed with each digit × 13 + 7), or let me crack yours."],
-    start() { return { mode: null }; },
+    id: "bulls", name: "Code Breaker Vault", group: "duel", icon: "🔐", color: "#ff6b7a", sub: "Bulls & cows with unique digits",
+    levels: BULL_LVLS,
+    how: ["The code uses unique digits (0–9, no repeats). Repeated-digit guesses get a free redo.", "🔥 = right digit, right position · 🟡 = right digit, wrong position. You only get the counts, not which ones.", "Crack mine within the level's try limit, or flip sides and watch me crack yours."],
+    start(level = 1) {
+      const cfg = BULL_LVLS[Math.min(BULL_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      const pool = cfg.digits === 3 ? CODES3 : ALLCODES;
+      return { level: cfg.level, digits: cfg.digits, maxTries: cfg.maxTries, baseXp: cfg.xp, mode: "crack", secret: pick(pool), guesses: [], cands: null, cur: null };
+    },
     render(st) {
-      if (!st.mode) return `<div class="g-card"><div class="eyebrow">Choose a side</div><div class="g-prompt">Who sets the code?</div></div>
-        <div class="options"><button class="opt" data-g="mode" data-m="crack"><span class="key">🔓</span><span><b>You crack my code</b><small class="opt-sub">I lock a secret code, and you guess it</small></span></button>
-        <button class="opt" data-g="mode" data-m="setter"><span class="key">🤖</span><span><b>I crack yours</b><small class="opt-sub">Think of a code and score my guesses</small></span></button></div>`;
+      const digs = st.digits || 4;
+      const maxT = st.maxTries || 12;
       const rowsArr = st.guesses.map((g, i) => `<div class="bc-row"><span class="n">${i + 1}</span><span class="code">${g.g.split("").join(" ")}</span><span class="fb">${fb(g.b, g.c)}</span></div>`);
       const list = rowsArr.join("");
       if (st.mode === "crack") {
         const sealStr = st.secret.split("").map((d) => seal(+d)).join("-");
-        if (st.over) return endHTML(st, "CRACKED", `${st.secret.split("").join(" ")} in ${st.guesses.length} guesses`, `<div class="g-seal">Seal check: ${st.secret.split("").join("-")} → <b>#${sealStr}</b> ✓</div><div class="bc-list">${list}</div>`);
-        return `${hud(`🔒 <b>#${sealStr}</b>`, `Guesses ${st.guesses.length}`)}
-          <form class="g-form" data-gform="guess" autocomplete="off"><input name="g" maxlength="4" inputmode="numeric" placeholder="4 different digits" data-autofocus /><button class="btn btn-gold">Try</button></form>
+        if (st.over) return endHTML(st, st.win ? "CRACKED" : st.gaveUp ? "REVEALED" : "LOCKED OUT", st.win ? `${st.secret.split("").join(" ")} in ${st.guesses.length} guesses` : `Code was ${st.secret.split("").join(" ")}`, `<div class="g-seal">Seal check: ${st.secret.split("").join("-")} → <b>#${sealStr}</b> ✓</div><div class="bc-list">${list}</div>`);
+        return `${hud(`🔒 <b>#${sealStr}</b> · Lvl ${st.level || 1} (${digs}-digit)`, `Tries ${st.guesses.length}/${maxT}`)}
+          <form class="g-form" data-gform="guess" autocomplete="off"><input name="g" maxlength="${digs}" inputmode="numeric" placeholder="${digs} different digits" data-autofocus /><button class="btn btn-gold">Try</button></form>
           <div class="bc-list">${rowsArr.slice().reverse().join("")}</div>
-          <div class="play-actions" style="grid-template-columns:1fr"><button class="btn btn-ghost" data-g="giveup">Reveal the code</button></div>`;
+          <div class="play-actions">
+            ${st.guesses.length === 0 ? `<button class="btn btn-ghost" data-g="mode" data-m="setter">🤖 Let me crack yours</button>` : `<button class="btn btn-ghost" data-g="giveup">Reveal code</button>`}
+            ${st.guesses.length === 0 ? `<button class="btn btn-ghost" data-g="giveup">Reveal code</button>` : `<button class="btn btn-ghost" data-g="mode" data-m="setter">Flip sides</button>`}
+          </div>`;
       }
-      if (st.over) return endHTML(st, st.broken ? "MIXED UP" : "I GOT IT", st.broken ? "Those scores contradict each other" : `Your code is ${st.guesses[st.guesses.length - 1].g.split("").join(" ")}`, `<p class="muted">${st.broken ? "No 4-digit code fits all the scores. Check one of them next time!" : `Cracked in ${st.guesses.length} guesses.`}</p><div class="bc-list">${list}</div>`);
-      const sel = (n, v) => `<select name="${n}">${range(0, 4).map((x) => `<option ${x === v ? "selected" : ""}>${x}</option>`).join("")}</select>`;
-      return `${hud("Think of a code with 4 different digits", `Guess ${st.guesses.length + 1}`)}
+      if (st.over) return endHTML(st, st.broken ? "MIXED UP" : "I GOT IT", st.broken ? "Those scores contradict each other" : `Your code is ${st.guesses[st.guesses.length - 1].g.split("").join(" ")}`, `<p class="muted">${st.broken ? "No code fits all the scores. Check one of them next time!" : `Cracked in ${st.guesses.length} guesses.`}</p><div class="bc-list">${list}</div>`);
+      const sel = (n, v) => `<select name="${n}">${range(0, digs).map((x) => `<option ${x === v ? "selected" : ""}>${x}</option>`).join("")}</select>`;
+      return `${hud(`Think of a ${digs}-digit code`, `Guess ${st.guesses.length + 1}`)}
         <div class="g-card" style="text-align:center"><div class="eyebrow">My guess</div><div class="bc-big">${st.cur.split("").join(" ")}</div>
           <form class="g-form col" data-gform="score"><div class="bc-score"><label>🔥 ${sel("b", 0)}</label><label>🟡 ${sel("c", 0)}</label></div><button class="btn btn-gold">Score it</button></form>
           <p class="muted" style="font-size:12px;margin:10px 0 0">${st.cands.length} codes still possible</p></div>
         <div class="bc-list">${list}</div>`;
     },
     act(st, a, el) {
+      const pool = (st.digits || 4) === 3 ? CODES3 : ALLCODES;
       if (a === "mode") {
         st.mode = el.dataset.m; st.guesses = [];
-        if (st.mode === "crack") st.secret = pick(ALLCODES);
-        else { st.cands = ALLCODES.slice(); st.cur = pick(st.cands); }
+        if (st.mode === "crack") st.secret = pick(pool);
+        else { st.cands = pool.slice(); st.cur = pick(st.cands); }
         return;
       }
       if (a === "giveup" && st.mode === "crack") { st.gaveUp = true; done(st, "bulls", { xp: 0, win: false }); }
     },
     submit(st, name, v) {
+      const digs = st.digits || 4, maxT = st.maxTries || 12;
       if (name === "guess") {
         const g = (v.g || "").trim();
-        if (!/^\d{4}$/.test(g) || new Set(g).size !== 4) { api.toast("Use 4 different digits. Free redo!"); return false; }
+        if (g.length !== digs || !/^\d+$/.test(g) || new Set(g).size !== digs) { api.toast(`Use ${digs} different digits. Free redo!`); return false; }
         const [b, c] = bc(g, st.secret);
         st.guesses.push({ g, b, c });
-        if (b === 4) done(st, "bulls", { xp: Math.max(40, 220 - 15 * (st.guesses.length - 1)), win: true, score: st.guesses.length, low: true });
+        if (b === digs) done(st, "bulls", { xp: Math.max(40, (st.baseXp || 200) - 10 * (st.guesses.length - 1)), win: true, score: st.guesses.length, low: true });
+        else if (st.guesses.length >= maxT) done(st, "bulls", { xp: 15, win: false });
         else api.sfx.tap();
         return;
       }
       if (name === "score") {
         const b = +v.b, c = +v.c;
-        if (b + c > 4 || (b === 3 && c === 1)) { api.toast("That score isn't possible"); return false; }
+        if (b + c > digs || (b === digs - 1 && c === 1)) { api.toast("That score isn't possible"); return false; }
         st.guesses.push({ g: st.cur, b, c });
-        if (b === 4) { done(st, "bulls", { xp: 40, win: false }); st.win = false; return; }
+        if (b === digs) { done(st, "bulls", { xp: 40, win: false }); st.win = false; return; }
         st.cands = st.cands.filter((x) => { const [bb, cc] = bc(st.cur, x); return bb === b && cc === c; });
         if (!st.cands.length) { st.broken = true; done(st, "bulls", { xp: 10, win: false }); return; }
         st.cur = pick(st.cands);
@@ -1021,15 +1149,15 @@ window.GAMES_INIT = function (api) {
     while (q.length) { const x = q.shift(); for (const f of CAST[x]) for (const y of FILMS[f].cast) if (!d.has(y)) { d.set(y, d.get(x) + 1); q.push(y); } }
     return d;
   }
-  function degreesPuzzle() {
+  function degreesPuzzle(minPar = 2, maxPar = 4) {
     const seenPairs = new Set(api.seenKeys("degrees"));
     let fallback = null;
-    for (let t = 0; t < 120; t++) {
+    for (let t = 0; t < 140; t++) {
       const a = pick(HUBS), d = distances(a);
-      const far = [...d].filter(([x, n]) => n >= 2 && n <= 4 && CAST[x].length >= 2).map(([x]) => x);
-      const three = far.filter((x) => d.get(x) >= 3);
+      const far = [...d].filter(([x, n]) => n >= minPar && n <= maxPar && CAST[x].length >= 2).map(([x]) => x);
+      const upper = far.filter((x) => d.get(x) === maxPar);
       if (far.length) {
-        const b = pick(three.length && Math.random() < 0.7 ? three : far);
+        const b = pick(upper.length && Math.random() < 0.65 ? upper : far);
         const pk = [a, b].sort().join("|");
         const pair = { a, b, par: d.get(b), pk };
         if (!fallback) fallback = pair;
@@ -1040,18 +1168,28 @@ window.GAMES_INIT = function (api) {
   }
   const chainHTML = (c) => `<div class="cx-chain">${c.map((x, i) => `${i ? `<span class="cx-film">${esc(x.film)}${x.year ? ` (${x.year})` : ""}</span>` : ""}<span class="cx-actor">${esc(x.actor)}</span>`).join("")}</div>`;
 
+  const DEG_LVLS = [
+    { level: 1, name: "Close Co-Stars", d: 1, min: 1, max: 2, xp: 110, sub: "Easy · 1–2 movie hops", req: "" },
+    { level: 2, name: "Studio Pair", d: 1, min: 2, max: 2, xp: 130, sub: "Easy · 2 movie hops", req: "Connect Level 1 to unlock" },
+    { level: 3, name: "Twin Reel", d: 2, min: 2, max: 3, xp: 160, sub: "Moderate · 2–3 movie hops", req: "Connect Level 2 to unlock" },
+    { level: 4, name: "Deep Links", d: 2, min: 3, max: 3, xp: 190, sub: "Moderate · 3 movie hops", req: "Connect Level 3 to unlock" },
+    { level: 5, name: "Era Jumper", d: 3, min: 3, max: 4, xp: 230, sub: "Hard · 3–4 movie hops", req: "Connect Level 4 to unlock" },
+    { level: 6, name: "Grand Archive", d: 3, min: 3, max: 5, xp: 280, sub: "Hard · Far-apart stars", req: "Connect Level 5 to unlock" },
+  ];
   const gDegrees = {
     id: "degrees", name: "Tamil Cinema Connection", group: "cine", icon: "🔗", color: "#c08cff", sub: "Six degrees of Kollywood",
+    levels: DEG_LVLS,
     how: [
       "Link Actor A to Actor B through shared feature films (including cameos!): A → (film) → X → (film) → B.",
       "Online with Gemini: type your own explanation using ANY Tamil movies you know—different valid routes are accepted and explained factually.",
       "Offline (or when switched to reel mode): build links step by step from the app's curated " + Object.keys(FILMS).length + "-film reel.",
       "Use “Stump me” to make the app link any two Tamil actors you choose.",
     ],
-    start() {
-      const p = degreesPuzzle();
+    start(level = 1) {
+      const cfg = DEG_LVLS[Math.min(DEG_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      const p = degreesPuzzle(cfg.min, cfg.max);
       return {
-        mode: "solve", useText: api.aiReady(), a: p.a, b: p.b, par: p.par,
+        level: cfg.level, mode: "solve", useText: api.aiReady(), a: p.a, b: p.b, par: p.par,
         chain: [{ actor: p.a, film: null }], film: null, msg: "", hints: 0,
         draft: "", checking: false, aiMsg: "", aiTone: "", evalNote: "", evalChain: "",
         sx: "", sy: "", spath: undefined, stumpNote: "",
@@ -1217,11 +1355,22 @@ window.GAMES_INIT = function (api) {
     const t = raw.trim(), k = t && akey(t);
     if (k && !TBY.has(k)) { TBY.set(k, t); TITLES.push(t); }
   }
-  const TURN_S = 30;
+  const ATLAS_LVLS = [
+    { level: 1, name: "Warm-Up", d: 1, turnS: 45, goal: 5, xp: 90, sub: "Easy · 45s/turn · Chain 5 films", req: "" },
+    { level: 2, name: "Evening Show", d: 1, turnS: 35, goal: 7, xp: 120, sub: "Easy · 35s/turn · Chain 7 films", req: "Win Level 1 to unlock" },
+    { level: 3, name: "Matinee Duel", d: 2, turnS: 30, goal: 9, xp: 150, sub: "Moderate · 30s/turn · Chain 9 films", req: "Win Level 2 to unlock" },
+    { level: 4, name: "Night Show", d: 2, turnS: 20, goal: 12, xp: 190, sub: "Moderate · 20s/turn · Chain 12 films", req: "Win Level 3 to unlock" },
+    { level: 5, name: "Box Office", d: 3, turnS: 15, goal: 15, xp: 240, sub: "Hard · 15s/turn · Chain 15 films", req: "Win Level 4 to unlock" },
+    { level: 6, name: "Endless Master", d: 3, turnS: 12, goal: 0, xp: 300, sub: "Hard · 12s/turn · Trap me to win", req: "Win Level 5 to unlock" },
+  ];
   const gAtlas = {
     id: "atlas", name: "Tamil Movie Atlas Chain", group: "cine", icon: "🎞️", color: "#e0b453", sub: "Antakshari with film titles",
-    how: ["Take turns naming real Tamil films. No repeats, no short films, songs or dubbed imports.", "Your film must start with the last letter of the previous one. Digits are skipped.", "Trap me with rare endings like Y, U, I, L or H.", "You get " + TURN_S + " seconds a turn (Relaxed mode turns the timer off). I know " + TITLES.length + " titles. If I don't know yours, you can vouch for it."],
-    start() { return { chain: [], used: new Set(), need: null, turn: "you", pending: null, hints: 0, msg: "", deadline: api.relaxed() ? 0 : Date.now() + TURN_S * 1000 }; },
+    levels: ATLAS_LVLS,
+    how: ["Take turns naming real Tamil films. No repeats, no short films, songs or dubbed imports.", "Your film must start with the last letter of the previous one. Digits are skipped.", "Reach your level's film chain goal (or trap me out of valid titles) before the turn timer hits 0.", "I know " + TITLES.length + " titles. If I don't know yours, you can vouch for it."],
+    start(level = 1) {
+      const cfg = ATLAS_LVLS[Math.min(ATLAS_LVLS.length - 1, Math.max(0, (+level || 1) - 1))];
+      return { level: cfg.level, turnS: cfg.turnS, goal: cfg.goal, baseXp: cfg.xp, chain: [], used: new Set(), need: null, turn: "you", pending: null, hints: 0, msg: "", deadline: api.relaxed() ? 0 : Date.now() + cfg.turnS * 1000 };
+    },
     mount(st) { this.tick(st); },
     tick(st) {
       clearInterval(st.iv);
@@ -1238,16 +1387,20 @@ window.GAMES_INIT = function (api) {
     end(st, win) {
       clearInterval(st.iv);
       const mine = st.chain.filter((c) => c.who === "you").length;
-      done(st, "atlas", { xp: mine * 8 + (win ? 100 : 0), win, score: st.chain.length });
+      done(st, "atlas", { xp: mine * 8 + (win ? (st.baseXp || 100) : 0), win, score: st.chain.length });
     },
     render(st) {
       const list = st.chain.map((c, i) => `<div class="at-row ${c.who}"><span class="n">${i + 1}</span><span class="t">${esc(c.t)}${c.honor ? ' <span class="muted" title="Vouched for">*</span>' : ""}</span><span class="who">${c.who === "you" ? "You" : "Me"}</span></div>`).reverse().join("");
+      const mine = st.chain.filter((c) => c.who === "you").length;
       if (st.over) {
-        const why = st.win ? "I'm out of titles. You trapped me!" : st.timeout ? "Time ran out." : "You passed the turn.";
+        const why = st.win ? (st.goal && mine >= st.goal ? `You reached the ${st.goal}-film goal!` : "I'm out of titles. You trapped me!") : st.timeout ? "Time ran out." : "You passed the turn.";
         return endHTML(st, st.win ? "YOU WIN" : "I WIN", `${st.chain.length} films in the chain`, `<p class="muted">${why}</p><div class="at-list">${list}</div>`);
       }
       const L = st.need ? st.need.toUpperCase() : null;
-      return `${hud(st.need ? `Starts with <b class="at-letter">${L}</b>` : "Name any Tamil film to start", st.deadline ? `<span class="at-timer">⏱ <b id="atl-t">${Math.max(0, Math.ceil((st.deadline - Date.now()) / 1000))}</b>s</span>` : `${st.chain.length} films`)}
+      const rightHud = st.deadline
+        ? `<span class="at-timer">⏱ <b id="atl-t">${Math.max(0, Math.ceil((st.deadline - Date.now()) / 1000))}</b>s${st.goal ? ` · ${mine}/${st.goal}` : ""}</span>`
+        : st.goal ? `${mine}/${st.goal} films` : `${st.chain.length} films`;
+      return `${hud(st.need ? `Lvl ${st.level || 1} · Starts with <b class="at-letter">${L}</b>` : `Lvl ${st.level || 1} · Name any Tamil film`, rightHud)}
         ${msgBox(st.msg)}
         ${st.pending ? `<div class="g-msg warn"><b>${esc(st.pending)}</b> isn't in my reel.<div class="row2"><button class="btn btn-ghost btn-sm" data-g="honor">It's a real Tamil film</button><button class="btn btn-ghost btn-sm" data-g="unpend">Try another</button></div></div>` : ""}
         ${st.turn === "you" && !st.pending ? `<form class="g-form" data-gform="title" autocomplete="off"><input name="t" placeholder="${L ? `A Tamil film starting with ${L}` : "e.g. Ghilli"}" data-autofocus spellcheck="false" /><button class="btn btn-gold">Play</button></form>` : st.turn === "me" ? `<div class="g-msg">Thinking…</div>` : ""}
@@ -1260,6 +1413,8 @@ window.GAMES_INIT = function (api) {
       st.need = lastL(t);
       st.pending = null;
       if (who === "you") {
+        const mine = st.chain.filter((c) => c.who === "you").length;
+        if (st.goal && mine >= st.goal) { this.end(st, true); return; }
         st.turn = "me"; st.msg = ""; clearInterval(st.iv);
         api.later(st, () => this.reply(st), 700);
       }
@@ -1273,7 +1428,7 @@ window.GAMES_INIT = function (api) {
       this.accept(st, t, "me");
       st.turn = "you";
       st.msg = `I play <b>${esc(t)}</b>. Your film starts with <b>${st.need.toUpperCase()}</b>.`;
-      if (st.deadline) { st.deadline = Date.now() + TURN_S * 1000; this.tick(st); }
+      if (st.deadline) { st.deadline = Date.now() + (st.turnS || 30) * 1000; this.tick(st); }
       api.sfx.tap();
     },
     submit(st, name, v) {
@@ -1301,9 +1456,20 @@ window.GAMES_INIT = function (api) {
   };
 
   /* ==========================================================
-     13 · 1-Minute Detective Mysteries (opens the case files)
+     13 · 1-Minute Detective Mysteries (links to levelled case files)
      ========================================================== */
-  const gDetective = { id: "detective", name: "1-Minute Detective Mysteries", group: "cine", icon: "🕵️", color: "#e0b453", sub: "The game that started this app", link: true };
+  const gDetective = {
+    id: "detective", name: "1-Minute Detective Mysteries", group: "cine", icon: "🕵️", color: "#e0b453", sub: "Crack a mystery case in 60 seconds", link: true,
+    how: ["Read the short case file carefully — every clue is hidden right inside the story.", "Beat the 60-second clock to earn speed bonuses, or enable Relaxed mode in Profile.", "Solve a case at each level to unlock harder case files!"],
+    levels: [
+      { level: 1, name: "Rookie Beat", d: 1, half: 1, xp: 100, sub: "Easy cases · Set I", req: "" },
+      { level: 2, name: "Field Duty", d: 1, half: 2, xp: 100, sub: "Easy cases · Set II", req: "Solve a Level 1 case to unlock" },
+      { level: 3, name: "Inspector Desk", d: 2, half: 1, xp: 200, sub: "Medium cases · Set I", req: "Solve a Level 2 case to unlock" },
+      { level: 4, name: "Cold Trail", d: 2, half: 2, xp: 200, sub: "Medium cases · Set II", req: "Solve a Level 3 case to unlock" },
+      { level: 5, name: "Senior Bureau", d: 3, half: 1, xp: 300, sub: "Hard cases · Set I", req: "Solve a Level 4 case to unlock" },
+      { level: 6, name: "Mastermind Vault", d: 3, half: 2, xp: 300, sub: "Hard cases · Set II", req: "Solve a Level 5 case to unlock" },
+    ],
+  };
 
   return [gSongs, gEmoji, gDialogues, gLadder, gNumber, g20, gWordle, gBulls, gDegrees, gPlots, gTruths, gOdd, gDetective, gAtlas];
 };
