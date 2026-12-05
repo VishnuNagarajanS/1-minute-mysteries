@@ -1,0 +1,16 @@
+{
+  "name": "1 Minute Mysteries",
+  "short_name": "Mysteries",
+  "description": "Crack a mystery in 60 seconds. Broken alibis, dying messages, heists and impossible lies.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0a0d",
+  "theme_color": "#0b0a0d",
+  "categories": ["games", "puzzle", "entertainment"],
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

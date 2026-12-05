@@ -1,0 +1,19 @@
+# Netlify deploys this repo as-is: no build step.
+# Set GEMINI_API_KEY in Netlify → Site configuration → Environment variables (never commit it).
+[build]
+  publish = "."
+  command = ""
+
+[functions]
+  directory = "netlify/functions"
+
+# Always fetch the newest service worker so updates reach players quickly.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"

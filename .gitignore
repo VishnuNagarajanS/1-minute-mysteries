@@ -1,0 +1,12 @@
+# Old drag-and-drop copy of the site (Netlify now deploys from this repo)
+deploy/
+
+# Local tooling and secrets
+.claude/
+.netlify/
+.env
+.env.*
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
