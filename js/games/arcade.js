@@ -280,18 +280,18 @@ window.GAMES_INIT = function (api) {
   });
 
   const gDialogues = quiz({
-    id: "dialogues", name: "Literal English Dialogues", group: "kolly", icon: "💬", color: "#e0b453", sub: "Iconic Tamil comedy punchlines disguised in formal English",
-    how: ["Pick Easy, Moderate, or Hard before starting.", "Vadivelu, Goundamani-Senthil, Vivek, Santhanam & co. translated into deadpan formal English.", "Online, type the original line (Tanglish is fine!) for +50% XP.", "6 rounds per game."],
+    id: "dialogues", name: "Literal English Dialogues", group: "kolly", icon: "💬", color: "#e0b453", sub: "Classic Tamil comedy lines in everyday English",
+    how: ["Pick Easy, Moderate, or Hard before starting.", "Vadivelu, Goundamani-Senthil, Vivek, Santhanam & co. translated into simple, natural literal English.", "Online, type the original line (Tanglish is fine!) for +50% XP.", "6 rounds per game."],
   }, {
     bank: D.dialogues, count: 6, keyFn: (x) => x.ta, movieFn: (x) => x.movie,
-    diffs: { 1: "Classic viral punchlines", 2: "Sarcastic & disguised Tanglish", 3: "Academic deep-cut comedy" },
+    diffs: { 1: "Popular everyday punchlines", 2: "Funny setups & idioms", 3: "Tricky literal translations" },
     map(d, batch) {
       const pool = [...D.dialogues, ...batch].filter((x) => x.ta !== d.ta);
       const opts = shuffle([d, ...sample(pool, 3)]);
       return {
         kicker: "Translate it back to Tamil", prompt: `“${esc(d.lit)}”`,
         hint: esc(`From ${d.movie} (${d.who})`),
-        typed: { label: "Type the original line (Tanglish is fine)", ph: "e.g. Aaniye pudunga vendaam", judge: { kind: "famous Tamil comedy dialogue typed in Tamil script or Tanglish", question: `What is the original Tamil comedy dialogue whose witty formal English version is: "${d.lit}"?`, answer: `${d.ta} (from ${d.movie})`, extra: "Accept the dialogue in Tamil script or Tanglish with minor spelling differences. Naming only the movie without the line is 'close'.", accept: [d.ta] } },
+        typed: { label: "Type the original line (Tanglish is fine)", ph: "e.g. Aaniye pudunga vendaam", judge: { kind: "famous Tamil comedy dialogue typed in Tamil script or Tanglish", question: `What is the original Tamil comedy dialogue whose literal English version is: "${d.lit}"?`, answer: `${d.ta} (from ${d.movie})`, extra: "Accept the dialogue in Tamil script or Tanglish with minor spelling differences. Naming only the movie without the line is 'close'.", accept: [d.ta] } },
         steps: [{ label: "Which is the original?", options: opts.map((o) => `${esc(o.ta)}<small class="opt-sub">${esc(o.movie)}</small>`), answer: opts.indexOf(d) }],
         reveal: `<b>“${esc(d.ta)}”</b><br>${esc(d.movie)} · <span class="muted">${esc(d.who)}</span>`,
         label: esc(d.ta),

@@ -8,13 +8,13 @@ const arr = (x, max = 90) => (Array.isArray(x) ? x.map((s) => clip(s, 80)).filte
 
 const QUIZ_SPECS = {
   songs: {
-    desc: "Tamil song titles or signature lines translated naturally and creatively into literal English (without awkward word-salad, untranslated Sanskrit/Tamil jargon like 'Varnam', or English loanwords/names from the song title).",
+    desc: "Tamil song titles or famous lines translated into SIMPLE, natural, everyday English (use clear everyday words—NO hard academic vocabulary, NO awkward broken English, and avoid leaving English title loanwords or character names inside the clue).",
     tiers: {
-      Easy: "Famous pure-Tamil hit hooks whose meaning clicks once hummed (e.g. 'Nenjukkul Peidhidum' → 'A sudden monsoon pouring right inside my ribcage').",
-      Moderate: "Poetic literal renderings of iconic opening lines without giveaway words (e.g. 'Vaseegara' → 'Charm-caster, just curling up asleep in your golden lap would be enough for me').",
-      Hard: "Iconic middle-verse (charanam) lines or metaphor-heavy poetic Tamil lines rendered literally (e.g. 'Munbe Vaa' → 'Come as living flesh, come as pulse and breath—let us unfurl petal by petal!').",
+      Easy: "Hit Tamil song hooks in simple literal English (e.g. 'Nenjukkul Peidhidum' → 'Heavy rain pouring right inside my heart').",
+      Moderate: "Meaningful literal English of iconic opening lines without obvious giveaways (e.g. 'Vaseegara' → 'Charmer, just sleeping peacefully in your golden lap would be enough for me').",
+      Hard: "Famous middle-verse (charanam) lines or poetic lyrics rendered in simple literal English (e.g. 'Munbe Vaa' → 'Come as flesh, come as life—let us blossom flower by flower!').",
     },
-    schema: '{"items":[{"song":"Exact song name","movie":"Film name","year":2006,"music":"Composer","lit":"Creative natural English clue","note":"Brief word-by-word explanation"}]}',
+    schema: '{"items":[{"song":"Exact song name","movie":"Film name","year":2006,"music":"Composer","lit":"Natural simple literal English clue","note":"Brief word-by-word explanation"}]}',
   },
   emoji: {
     desc: "Real Tamil feature films represented by EXACTLY 4 distinct emojis that trace actual plot points, character jobs, props, or twists cleanly—zero random ambiguous emojis.",
@@ -26,13 +26,13 @@ const QUIZ_SPECS = {
     schema: '{"items":[{"e":"4 emojis","m":"Tamil film name","why":"1 sentence explaining all 4 emojis"}]}',
   },
   dialogues: {
-    desc: "Famous Tamil film COMEDY dialogues (Vadivelu, Goundamani-Senthil, Vivek, Santhanam, Yogi Babu, Crazy Mohan/Kamal—never serious hero slogans or 1-word tags) translated into witty, formal/deadpan literal English that preserves comedic context while hiding obvious English loanwords.",
+    desc: "Famous Tamil film COMEDY dialogues (Vadivelu, Goundamani-Senthil, Vivek, Santhanam, Yogi Babu, Crazy Mohan/Kamal) translated into SIMPLE, everyday literal English that regular Tamil movie fans easily understand—NEVER use stiff legal/dictionary/SAT words like 'desist', 'aerating', or 'countenance'!",
     tiers: {
-      Easy: "Beloved classic comedy lines in stiff formal English (e.g. 'Desist from extracting the metallic fastening pins!' → 'Aaniye pudunga vendaam' from Friends).",
-      Moderate: "Full comedic setups or sarcastic counters paraphrasing Tanglish punchwords creatively.",
-      Hard: "Deep-cut comedy banter or Crazy Mohan wordplay translated academically so players laugh once they trace it back.",
+      Easy: "Everyday viral Tamil comedy punchlines in direct simple literal English (e.g. 'No need to pull out any nails!' → 'Aaniye pudunga vendaam' from Friends; 'It will come... but it won't come!' → 'Varum aana varaadhu').",
+      Moderate: "Funny literal Tamil idioms or longer comedy setups in plain English (e.g. 'Brother-in-law, he has planted the wooden wedge!' → 'Maappu, vachitaan da aappu!').",
+      Hard: "Deeper cut Tamil comedy lines & wordplay in plain conversational English so normal fans think before shouting the Tamil line (e.g. 'My crispy fried savoury snack just got away!' → 'Vada pochey!').",
     },
-    schema: '{"items":[{"lit":"Witty formal literal English","ta":"Original Tamil/Tanglish dialogue","movie":"Film (Year)","who":"Actor / character context"}]}',
+    schema: '{"items":[{"lit":"Simple literal English","ta":"Original Tamil/Tanglish dialogue","movie":"Film (Year)","who":"Actor / character context"}]}',
   },
   plots: {
     desc: "Witty, dry, 'Badly Explained' 1-sentence Tamil movie plots. STRICTLY FORBIDDEN: character names, title words, actor names, or obvious cliché spoilers.",
