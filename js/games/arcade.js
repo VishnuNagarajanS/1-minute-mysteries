@@ -13,32 +13,47 @@ window.GAMES_INIT = function (api) {
   const initials = (name) => name.split(/[\s.]+/).filter(Boolean).map((w) => w[0].toUpperCase()).join("");
   const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
   const ICON_BULB = '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>';
+  const ICON_OK = '<svg viewBox="0 0 24 24" class="i-ok"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+  const ICON_NO = '<svg viewBox="0 0 24 24" class="i-no"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+  const ICON_ARROW = '<svg viewBox="0 0 24 24" class="i-arrow"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+  const ICON_FLAME = '<svg viewBox="0 0 24 24" class="i-flame"><path d="M12 22c4.4 0 7-2.9 7-6.6 0-3.9-2.6-6.2-4.4-8.9-.4 1.9-1.3 3-2.6 3.7.2-3.2-1.2-6.1-4-8.2.2 3.4-1.5 5.4-3 7.4C3.8 11.3 5 12.6 5 15.4 5 19.1 7.6 22 12 22z"/></svg>';
+  const ICON_HEART = '<svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.4-9.2-9.4C1.6 7.5 4 4.2 7.4 4.2c2 0 3.6 1.1 4.6 2.7 1-1.6 2.6-2.7 4.6-2.7 3.4 0 5.8 3.3 4.6 6.9-1.7 5-9.2 9.4-9.2 9.4z"/></svg>';
+  const ICON_STAR = '<svg viewBox="0 0 24 24"><path d="m12 2.8 2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/></svg>';
+  const ICON_INF = '<svg viewBox="0 0 24 24" class="i-inf"><path d="M7 8.5c-2 0-3.5 1.6-3.5 3.5s1.5 3.5 3.5 3.5c3.5 0 6.5-7 10-7 2 0 3.5 1.6 3.5 3.5s-1.5 3.5-3.5 3.5c-3.5 0-6.5-7-10-7z"/></svg>';
+  const ICON_UNLOCK = '<svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7"/></svg>';
 
   const optBtn = (i, html, cls = "", act = "pick", dis = false) =>
-    `<button class="opt ${cls}" data-g="${act}" data-i="${i}" ${dis ? "disabled" : ""}><span class="key">${"ABCD"[i] || i + 1}</span><span>${html}</span></button>`;
+    `<button class="opt ${cls}" style="--oi:${i}" data-g="${act}" data-i="${i}" ${dis ? "disabled" : ""}><span class="key">${"ABCD"[i] || i + 1}</span><span>${html}</span></button>`;
 
   /* ---------- shared end-of-game ---------- */
   function done(st, id, r) {
     st.over = true;
     st.win = !!r.win;
-    st.res = api.finish(id, Object.assign({ level: st.level || 1 }, r));
+    // Endless runs report level 0 so they never count as clearing a level.
+    st.res = api.finish(id, Object.assign({ level: st.endless ? 0 : st.level || 1 }, r));
     if (r.win) { api.sfx.correct(); api.haptic([18, 40, 18]); setTimeout(api.confetti, 250); } else { api.sfx.wrong(); api.haptic([60, 40, 60]); }
   }
-  function endHTML(st, stamp, title, body = "") {
+  function endHTML(st, stamp, title, body = "", meter = null) {
     const r = st.res || { xp: 0 };
     const lvl = st.level || 1;
     const unlockBanner = r.unlockedNext
-      ? `<div class="unlock"><div class="a-ico">🔓</div><div><div class="eyebrow gold">Level unlocked</div><b>Level ${r.unlockedNext} is now open!</b></div></div>`
+      ? `<div class="unlock lvl-unlock"><div class="a-ico">${ICON_UNLOCK}</div><div><b>Level ${r.unlockedNext} unlocked</b><small>The next stop on the map is open.</small></div></div>`
       : "";
-    const primaryBtn = r.nextLevel
-      ? `<button class="btn btn-gold btn-block" data-g="nextlvl" data-lvl="${r.nextLevel}">Play Level ${r.nextLevel} →</button>
+    const primaryBtn = st.endless
+      ? `<button class="btn btn-gold btn-block" data-g="again">${ICON_INF} Run it again</button>`
+      : r.nextLevel
+      ? `<button class="btn btn-gold btn-block" data-g="nextlvl" data-lvl="${r.nextLevel}">Play Level ${r.nextLevel} ${ICON_ARROW}</button>
          <button class="btn btn-ghost btn-block" data-g="again">Replay Level ${lvl}</button>`
       : `<button class="btn btn-gold btn-block" data-g="again">Play Level ${lvl} again</button>`;
-    return `<div class="g-end">
+    // Stars: 1 for a pass, 2 for one miss or fewer, 3 for a perfect round.
+    const stars = meter ? (meter.score >= meter.of ? 3 : meter.score >= meter.of - 1 ? 2 : meter.score >= meter.pass ? 1 : 0) : st.win ? 3 : 0;
+    const starRow = `<div class="end-stars s${stars}" aria-label="${stars} of 3 stars">${[1, 2, 3].map((k) => `<i class="${k <= stars ? "on" : ""}" style="--k:${k}">${ICON_STAR}</i>`).join("")}</div>`;
+    return `<div class="g-end ${st.win ? "is-win" : "is-lose"}">
+      ${starRow}
       <div class="stamp ${st.win ? "win" : "lose"}">${stamp}</div>
       <div class="g-end-title">${title}</div>
       ${body}
-      <div class="points"><b>+${r.xp}</b><span>XP</span></div>
+      <div class="points"><b data-count="${r.xp}">+${r.xp}</b><span>XP</span></div>
       ${r.newBest ? `<div style="margin:-2px 0 12px"><span class="badge gold">New personal best</span></div>` : ""}
       ${unlockBanner}
       ${api.unlocks(r)}
@@ -58,38 +73,62 @@ window.GAMES_INIT = function (api) {
      Quiz engine with 6-Level progression & Live Gemini
      games 1, 2, 3, 10, 11, 12
      ========================================================== */
-  function levelSlice(bank, lvl) {
-    const d = Math.min(3, Math.max(1, Math.ceil((lvl || 1) / 2)));
-    const all = bank.filter((x) => (x.d || 1) === d);
-    const mid = Math.ceil(all.length / 2);
-    const half = (lvl || 1) % 2 === 1 ? all.slice(0, mid) : all.slice(mid);
-    return half.length ? half : all;
+  /* Levels come from the real question bank: each difficulty tier is cut into
+     non-overlapping sets of about `count` questions, so every level asks
+     different questions and the number of levels grows with the bank. */
+  function buildLevels(meta, cfg, passNeed) {
+    const names = cfg.levels || [];
+    const tierName = (d) => (names[(d - 1) * 2] || DIFF_NAMES[d]).replace(/\s+I+$/, "");
+    const out = [];
+    for (let d = 1; d <= 3; d++) {
+      const pool = cfg.bank.filter((x) => (x.d || 1) === d);
+      if (!pool.length) continue;
+      const parts = Math.max(1, Math.floor(pool.length / cfg.count));
+      for (let p = 0; p < parts; p++) {
+        const slice = pool.slice(Math.floor((p * pool.length) / parts), Math.floor(((p + 1) * pool.length) / parts));
+        const lvl = out.length + 1;
+        out.push({
+          level: lvl, d, slice, tier: tierName(d), part: p + 1, parts,
+          name: `${tierName(d)} ${p + 1}`,
+          xp: DIFF_XP[d] * cfg.count,
+          sub: `${cfg.count} rounds · ${slice.length} questions`,
+          req: lvl === 1 ? "" : `Score ${passNeed}/${cfg.count} on Level ${lvl - 1} to unlock`,
+        });
+      }
+    }
+    return out;
   }
   function quiz(meta, cfg) {
     const passNeed = Math.ceil(cfg.count * 0.6);
-    const levels = (cfg.levels || [
-      "Easy I", "Easy II", "Moderate I", "Moderate II", "Hard I", "Hard II"
-    ]).map((name, idx) => {
-      const lvl = idx + 1;
-      const d = Math.ceil(lvl / 2);
-      const count = levelSlice(cfg.bank, lvl).length;
-      return {
-        level: lvl,
-        name,
-        d,
-        xp: DIFF_XP[d] * cfg.count,
-        sub: `${DIFF_NAMES[d]} · ${cfg.count} rounds (${count} in bank)`,
-        req: lvl === 1 ? "" : `Score ${passNeed}/${cfg.count} on Level ${lvl - 1} to unlock`,
-      };
-    });
+    const levels = buildLevels(meta, cfg, passNeed);
+    const levelSlice = (bank, lvl) => (levels[(lvl || 1) - 1] || levels[0]).slice;
+    const levelD = (lvl) => (levels[(lvl || 1) - 1] || levels[0]).d;
+    const total = cfg.bank.length;
     return Object.assign({}, meta, {
-      levels,
+      levels, total, endless: true, rounds: cfg.count,
+      /* Endless run: questions keep coming (Easy → Moderate → Hard) until 3 misses. */
+      endlessBatch(st) {
+        const d = st.i < 5 ? 1 : st.i < 12 ? 2 : 3;
+        const pool = cfg.bank.filter((x) => (x.d || 1) === d);
+        const items = api.fresh(`${meta.id}:endless:d${d}`, pool.length ? pool : cfg.bank, 5, cfg.keyFn);
+        st.qs.push(...items.map((x) => cfg.map(x, items)));
+        st.d = d;
+      },
       start(level = 1, opts = {}) {
+        if (opts.endless) {
+          const st = {
+            endless: true, level: 0, lives: 3, d: 1, qs: [], loading: false, src: "curated", fromAI: false,
+            i: 0, score: 0, pts: 0, streak: 0, bestStreak: 0, step: 0, picks: [], hinted: false, revealed: false,
+            log: [], typed: api.typed(), useOpts: false, checking: false, aiMsg: "", draft: "",
+          };
+          this.endlessBatch(st);
+          return st;
+        }
         const lvl = Math.min(levels.length, Math.max(1, +level || 1));
-        const d = Math.ceil(lvl / 2);
+        const d = levelD(lvl);
         const st = {
           level: lvl, d, qs: null, loading: false, loadingMsg: "", src: opts.src || "curated", fromAI: false,
-          i: 0, score: 0, pts: 0, step: 0, picks: [], hinted: false, revealed: false,
+          i: 0, score: 0, pts: 0, streak: 0, bestStreak: 0, step: 0, picks: [], hinted: false, revealed: false,
           log: [], typed: api.typed(), useOpts: false, checking: false, aiMsg: "", draft: "",
         };
         const pool = levelSlice(cfg.bank, lvl);
@@ -136,9 +175,17 @@ window.GAMES_INIT = function (api) {
         if (ok) {
           let p = info ? Math.round(base * 1.5) : st.useOpts && st.typed && q.typed && !st.freeOpts ? Math.round(base / 2) : base;
           if (st.hinted) p = Math.round(p / 2);
-          st.score++; st.pts += p;
+          st.streak = (st.streak || 0) + 1;
+          st.bestStreak = Math.max(st.bestStreak || 0, st.streak);
+          if (st.streak >= 3) p += 5 * Math.min(st.streak - 2, 5); // streak bonus
+          st.score++; st.pts += p; st.lastPts = p;
           api.sfx.correct(); api.haptic([18, 40, 18]);
-        } else { api.sfx.wrong(); api.haptic([60, 40, 60]); }
+        } else {
+          st.streak = 0; st.lastPts = 0;
+          if (st.endless) st.lives = Math.max(0, st.lives - 1);
+          api.sfx.wrong(); api.haptic([60, 40, 60]);
+        }
+        st.fx = ok ? "ok" : "bad"; // one-shot feedback animation on the next render
         st.log.push({ ok, label: q.label });
         st.revealed = true;
       },
@@ -155,8 +202,9 @@ window.GAMES_INIT = function (api) {
         st.loading = false;
       },
       beginTier(st, d) {
-        const lvl = d === 1 ? 1 : d === 2 ? 3 : 5;
-        st.level = lvl; st.d = Math.ceil(lvl / 2);
+        const first = levels.find((L) => L.d === d) || levels[0];
+        const lvl = first.level;
+        st.level = lvl; st.d = first.d;
         this.launchCurated(st, lvl);
         return true;
       },
@@ -169,8 +217,12 @@ window.GAMES_INIT = function (api) {
           </div>`;
         }
         if (st.over) {
-          const recap = `<div class="g-recap">${st.log.map((l) => `<div class="${l.ok ? "ok" : "bad"}"><i>${l.ok ? "✓" : "✗"}</i><span>${l.label}</span></div>`).join("")}</div>`;
-          return endHTML(st, `${st.score}/${st.qs.length}`, `Level ${st.level} · ${DIFF_NAMES[st.d]}`, recap);
+          const recap = `<div class="g-recap">${st.log.map((l, i) => `<div class="${l.ok ? "ok" : "bad"}" style="--i:${i}"><i>${l.ok ? ICON_OK : ICON_NO}</i><span>${l.label}</span></div>`).join("")}</div>`;
+          if (st.endless) {
+            return endHTML(st, `${st.score}`, `Endless run · ${st.score} correct`, `<p class="g-end-sub">Best streak ${st.bestStreak} · reached ${DIFF_NAMES[st.d]} questions</p>${recap}`);
+          }
+          const L = levels[st.level - 1] || {};
+          return endHTML(st, `${st.score}/${st.qs.length}`, `Level ${st.level} · ${esc(L.name || DIFF_NAMES[st.d])}`, recap, { score: st.score, of: st.qs.length, pass: passNeed });
         }
         const q = st.qs[st.i];
         const steps = q.steps.slice(0, st.step + 1).map((s, si) => {
@@ -196,12 +248,34 @@ window.GAMES_INIT = function (api) {
           </form>
           <button class="link-btn" data-g="opts" ${st.checking ? "disabled" : ""}>Show options instead (half points)</button>` : "";
         const typedReveal = st.typedInfo ? `<div class="muted" style="font-size:13px;margin-bottom:6px">You typed: “${esc(st.typedInfo.guess)}”${st.typedInfo.feedback ? `<br>✨ ${esc(st.typedInfo.feedback)}` : ""}</div>` : "";
-        return `${hud(`<b>Lvl ${st.level} · ${DIFF_NAMES[st.d]}</b> · Round ${st.i + 1}/${st.qs.length}`, `Score <b>${st.score}</b>`)}
-          <div class="g-card"><div class="eyebrow">${q.kicker}${st.fromAI ? " · ✨ Gemini" : ""}</div><div class="g-prompt ${q.big ? "big" : ""}">${q.prompt}</div></div>
+        const fx = st.fx || ""; st.fx = "";
+        const L = levels[st.level - 1] || {};
+        const track = st.endless
+          ? `<div class="qz-lives" aria-label="${st.lives} lives left">${[0, 1, 2].map((k) => `<i class="${k < st.lives ? "on" : "lost"} ${fx === "bad" && k === st.lives ? "pop" : ""}">${ICON_HEART}</i>`).join("")}<span>Question ${st.i + 1}</span></div>`
+          : `<div class="qz-track" style="--n:${st.qs.length}" aria-label="Round ${st.i + 1} of ${st.qs.length}">${st.qs.map((_, k) => {
+              const lg = st.log[k];
+              return `<i class="${lg ? (lg.ok ? "ok" : "bad") : k === st.i ? "now" : ""}"></i>`;
+            }).join("")}</div>`;
+        const streakOn = (st.streak || 0) >= 2;
+        const head = `<div class="qz-hud">
+            <div class="qz-row">
+              <span class="qz-tier d${st.d}">${st.endless ? `${ICON_INF} Endless` : `Lvl ${st.level}`} <b>${DIFF_NAMES[st.d]}</b></span>
+              <span class="qz-streak ${streakOn ? "on" : ""} ${fx === "ok" && streakOn ? "bump" : ""}" title="Streak">${ICON_FLAME}<b>${st.streak || 0}</b></span>
+              <span class="qz-score ${fx === "ok" ? "bump" : ""}"><b>${st.pts}</b> XP</span>
+            </div>
+            ${track}
+          </div>`;
+        const floatPts = fx === "ok" && st.lastPts ? `<span class="qz-float">+${st.lastPts}</span>` : "";
+        return `${head}
+          <div class="g-card qz-card ${fx ? "fx-" + fx : ""} ${q.big ? "is-big" : ""}" style="--qi:${st.i}">
+            <div class="qz-kicker">${q.kicker}${st.fromAI ? ` <span class="qz-ai">Gemini</span>` : ""}</div>
+            <div class="g-prompt ${q.big ? "big" : ""}">${q.prompt}</div>
+            ${floatPts}
+          </div>
           ${hintBox}${typing ? typedBox : steps}
           ${st.revealed
-            ? `<div class="g-reveal ${st.ok ? "ok" : "bad"}"><div class="eyebrow">${st.ok ? "Correct" : "Not quite"}</div>${typedReveal}${q.reveal}</div>
-               <button class="btn btn-gold btn-block" data-g="next">${st.i < st.qs.length - 1 ? "Next" : "See results"}</button>`
+            ? `<div class="g-reveal ${st.ok ? "ok" : "bad"}"><div class="g-reveal-head">${st.ok ? ICON_OK : ICON_NO}<b>${st.ok ? (st.streak >= 3 ? `${st.streak} in a row!` : "Correct") : "Not quite"}</b></div>${typedReveal}${q.reveal}</div>
+               <button class="btn btn-gold btn-block btn-next" data-g="next">${st.endless ? (st.lives > 0 ? "Next question" : "See results") : st.i < st.qs.length - 1 ? "Next" : "See results"} ${ICON_ARROW}</button>`
             : q.hint && !st.hinted ? `<button class="btn btn-ghost btn-block" style="margin-top:14px" data-g="hint">${ICON_BULB} Hint <span class="muted" style="font-weight:500">−50%</span></button>` : ""}`;
       },
       act(st, a, el) {
@@ -218,7 +292,13 @@ window.GAMES_INIT = function (api) {
           return;
         }
         if (a === "next") {
-          if (st.i < st.qs.length - 1) { Object.assign(st, { i: st.i + 1, step: 0, picks: [], hinted: false, revealed: false, useOpts: false, freeOpts: false, aiMsg: "", draft: "", typedInfo: null }); api.top(); return; }
+          const reset = { i: st.i + 1, step: 0, picks: [], hinted: false, revealed: false, useOpts: false, freeOpts: false, aiMsg: "", draft: "", typedInfo: null };
+          if (st.endless) {
+            if (st.lives <= 0) { done(st, meta.id, { xp: st.pts, win: st.score >= 10, score: st.score }); return; }
+            if (st.i >= st.qs.length - 1) this.endlessBatch(st);
+            Object.assign(st, reset); api.top(); return;
+          }
+          if (st.i < st.qs.length - 1) { Object.assign(st, reset); api.top(); return; }
           done(st, meta.id, { xp: st.pts, win: st.score >= passNeed, score: st.score });
         }
       },
@@ -1458,17 +1538,26 @@ window.GAMES_INIT = function (api) {
   /* ==========================================================
      13 · 1-Minute Detective Mysteries (links to levelled case files)
      ========================================================== */
+  /* Case files split into sets of about 10 per difficulty: one level per set. */
+  function detectiveLevels() {
+    const C = window.CASES || [];
+    const names = { 1: ["Rookie Beat", "Field Duty", "Night Patrol", "Street Smarts", "Beat Cop", "Precinct Pro", "Sharp Eye"], 2: ["Inspector Desk", "Cold Trail", "Second Look", "Hidden Motive", "Double Alibi", "Paper Trail", "Red Herring", "Inside Job", "Loose Thread"], 3: ["Senior Bureau", "Mastermind Vault", "Perfect Crime", "Locked Room", "Final Twist", "Grand Deduction"] };
+    const xp = { 1: 100, 2: 200, 3: 300 };
+    const out = [];
+    for (let d = 1; d <= 3; d++) {
+      const n = C.filter((c) => c.difficulty === d).length;
+      const parts = Math.max(1, Math.round(n / 10));
+      for (let p = 0; p < parts; p++) {
+        const lvl = out.length + 1;
+        out.push({ level: lvl, name: (names[d][p] || names[d][names[d].length - 1] + " " + (p + 1)), d, part: p, parts, xp: xp[d], sub: "", req: lvl === 1 ? "" : "Solve a Level " + (lvl - 1) + " case to unlock" });
+      }
+    }
+    return out;
+  }
   const gDetective = {
     id: "detective", name: "1-Minute Detective Mysteries", group: "cine", icon: "🕵️", color: "#e0b453", sub: "Crack a mystery case in 60 seconds", link: true,
     how: ["Read the short case file carefully — every clue is hidden right inside the story.", "Beat the 60-second clock to earn speed bonuses, or enable Relaxed mode in Profile.", "Solve a case at each level to unlock harder case files!"],
-    levels: [
-      { level: 1, name: "Rookie Beat", d: 1, half: 1, xp: 100, sub: "Easy cases · Set I", req: "" },
-      { level: 2, name: "Field Duty", d: 1, half: 2, xp: 100, sub: "Easy cases · Set II", req: "Solve a Level 1 case to unlock" },
-      { level: 3, name: "Inspector Desk", d: 2, half: 1, xp: 200, sub: "Medium cases · Set I", req: "Solve a Level 2 case to unlock" },
-      { level: 4, name: "Cold Trail", d: 2, half: 2, xp: 200, sub: "Medium cases · Set II", req: "Solve a Level 3 case to unlock" },
-      { level: 5, name: "Senior Bureau", d: 3, half: 1, xp: 300, sub: "Hard cases · Set I", req: "Solve a Level 4 case to unlock" },
-      { level: 6, name: "Mastermind Vault", d: 3, half: 2, xp: 300, sub: "Hard cases · Set II", req: "Solve a Level 5 case to unlock" },
-    ],
+    levels: detectiveLevels(),
   };
 
   return [gSongs, gEmoji, gDialogues, gLadder, gNumber, g20, gWordle, gBulls, gDegrees, gPlots, gTruths, gOdd, gDetective, gAtlas];

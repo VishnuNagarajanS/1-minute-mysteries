@@ -1,10 +1,10 @@
 /* Offline support: cache the app shell; network-first with cache fallback. */
-const VERSION = "mm-v12";
+const VERSION = "mm-v13";
 const SHELL = [
-  "./", "index.html", "css/styles.css", "js/audio.js", "js/ai.js", "js/app.js",
+  "./", "index.html", "css/styles.css", "css/neon.css", "js/audio.js", "js/ai.js", "js/app.js",
   "js/cases/pack-0.js", "js/cases/pack-a.js", "js/cases/pack-b.js", "js/cases/pack-c.js",
   "js/cases/pack-d.js", "js/cases/pack-e.js", "js/cases/pack-g.js",
-  "js/games/data-cine.js", "js/games/data-more.js", "js/games/data-words.js", "js/games/arcade.js",
+  "js/games/data-cine.js", "js/games/data-more.js", "js/games/data-words.js", "js/games/arcade.js", "js/gicons.js",
   "manifest.webmanifest", "icons/icon.svg",
 ];
 

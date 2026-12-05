@@ -35,6 +35,9 @@
     cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
     star: '<path d="m12 3 2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6l-5.4 2.9 1.2-6-4.5-4.2 6.1-.7z"/>',
     crown: '<path d="M3 8l4 4 5-7 5 7 4-4-2 11H5z"/>',
+    lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+    inf: '<path d="M7 8.5c-2 0-3.5 1.6-3.5 3.5s1.5 3.5 3.5 3.5c3.5 0 6.5-7 10-7 2 0 3.5 1.6 3.5 3.5s-1.5 3.5-3.5 3.5c-3.5 0-6.5-7-10-7z"/>',
+    gamepad: '<rect x="2.5" y="7" width="19" height="11" rx="5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="15.5" cy="11.5" r="1" fill="currentColor"/><circle cx="17.5" cy="13.8" r="1" fill="currentColor"/>',
     egg: '<path d="M12 3c-4 0-7 6-7 10a7 7 0 0 0 14 0c0-4-3-10-7-10z"/>',
     target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
     folder: '<path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',
@@ -247,7 +250,8 @@
     let unlockedNext = null;
     if (win) {
       const prev = lst.cleared[lvl];
-      lst.cleared[lvl] = { best: prev && prev.best != null ? prev.best : (score ?? 1), at: Date.now() };
+      const sc = score ?? 1;
+      lst.cleared[lvl] = { best: prev && prev.best != null ? Math.max(prev.best, sc) : sc, at: Date.now() };
       if (lvl >= lst.unlocked && lvl < maxLvl) {
         lst.unlocked = lvl + 1;
         unlockedNext = lst.unlocked;
@@ -274,10 +278,10 @@
   }
   function detLevelCases(lvl) {
     const g = (games(), GBY.detective);
-    const cfg = (g && g.levels && g.levels[lvl - 1]) || { d: Math.min(3, Math.ceil(lvl / 2)), half: lvl % 2 === 1 ? 1 : 2 };
+    const cfg = (g && g.levels && g.levels[lvl - 1]) || { d: 1, part: 0, parts: 1 };
     const pool = CASES.filter((c) => c.difficulty === cfg.d);
-    const mid = Math.ceil(pool.length / 2);
-    const bucket = cfg.half === 1 ? pool.slice(0, mid) : pool.slice(mid);
+    const parts = cfg.parts || 1, part = cfg.part || 0;
+    const bucket = pool.slice(Math.floor((part * pool.length) / parts), Math.floor(((part + 1) * pool.length) / parts));
     return bucket.length ? bucket : pool;
   }
 
@@ -299,7 +303,11 @@
     const activeTab = v === "levels" ? (ui.returnTo === "games" ? "games" : "home") : v;
     tabbar.classList.toggle("is-hidden", full);
     app.classList.toggle("no-tabbar", full);
-    $$(".tab", tabbar).forEach((b) => b.classList.toggle("is-active", b.dataset.tab === activeTab));
+    $$(".tab", tabbar).forEach((b, i) => {
+      const on = b.dataset.tab === activeTab;
+      b.classList.toggle("is-active", on);
+      if (on) tabbar.style.setProperty("--ti", i);
+    });
     if (v === "home") app.innerHTML = viewHome();
     else if (v === "cases") app.innerHTML = viewCases();
     else if (v === "profile") app.innerHTML = viewProfile();
@@ -330,16 +338,8 @@
     }
 
     const recentSection = recent.length
-      ? `<div class="recent-rail">${recent.map((g) => {
-          const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
-          const clearedN = Object.keys(lst.cleared).length;
-          return `<button class="recent-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
-            <div class="rt-top"><span class="rt-ico">${g.icon}</span><span class="rt-lvl ${clearedN >= maxL ? "all" : ""}">${clearedN >= maxL ? `${maxL}/${maxL} ★` : `Lvl ${lst.unlocked}/${maxL}`}</span></div>
-            <div class="rt-name">${esc(g.name)}</div>
-            <div class="cat-bar"><i style="width:${Math.round((lst.unlocked / maxL) * 100)}%"></i></div>
-          </button>`;
-        }).join("")}</div>`
-      : `<div class="recent-empty">Tap any game below to start Level 1 — your recent games will show up right here.</div>`;
+      ? `<div class="recent-rail">${recent.map((g, i) => posterTile(g, i, true)).join("")}</div>`
+      : `<div class="recent-empty">${svg("gamepad")}<span>Play any game below and it will show up here.</span></div>`;
 
     const gameChips = [
       ["all", "All"],
@@ -347,21 +347,7 @@
     ].map(([k, label]) => `<button class="chip ${ui.homeCat === k ? "is-on" : ""}" data-act="hcat" data-cat="${k}">${label}</button>`).join("");
 
     const shownGames = ui.homeCat === "all" ? allGames : allGames.filter((g) => g.group === ui.homeCat);
-    const gameCards = shownGames.map((g) => {
-      const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
-      const clearedN = Object.keys(lst.cleared).length;
-      const allOpen = clearedN >= maxL;
-      const stat = g.link
-        ? `${solvedCount()}/${N} cases`
-        : S.games[g.id] && S.games[g.id].plays ? `${S.games[g.id].plays} played` : `Level ${lst.unlocked} open`;
-      return `<button class="hg-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
-        <span class="hg-lvl ${allOpen ? "all" : ""}">${allOpen ? `★ ${maxL}/${maxL}` : `${lst.unlocked}/${maxL} 🔓`}</span>
-        <div class="hg-ico">${g.icon}</div>
-        <div class="hg-name">${esc(g.name)}</div>
-        <div class="hg-sub">${esc(stat)}</div>
-        <div class="cat-bar"><i style="width:${Math.round((clearedN / maxL) * 100)}%"></i></div>
-      </button>`;
-    }).join("");
+    const gameCards = shownGames.map((g, i) => posterTile(g, i)).join("");
 
     const cats = CAT_KEYS.map((k) => {
       const c = CATS[k], s = catSolved(k), t = catTotal(k);
@@ -391,6 +377,7 @@
       </button>
 
       <div class="daily">
+        <svg class="marquee" aria-hidden="true"><rect/><rect class="alt"/></svg>
         <div class="daily-top">
           <span class="badge gold">${svg("cal", 'style="width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2.4"')} Daily case</span>
           <span class="badge dim" style="color:${cat.color}">${cat.name}</span>
@@ -413,7 +400,7 @@
 
       <div class="section-head"><h3 class="h-section">All games</h3><button class="link" data-tab="games">${allGames.length} games</button></div>
       <div class="chips" style="margin-bottom:10px">${gameChips}</div>
-      <div class="home-games-grid">${gameCards}</div>
+      <div class="gp-grid">${gameCards}</div>
 
       <div class="section-head"><h3 class="h-section">Case divisions</h3><button class="link" data-tab="cases">All ${N} files</button></div>
       <div class="cat-grid">${cats}</div>
@@ -556,11 +543,45 @@
   function games() {
     if (!GAMES) {
       try { GAMES = window.GAMES_INIT ? window.GAMES_INIT(G_API) : []; } catch (e) { console.error(e); GAMES = []; }
-      GAMES.forEach((g) => (GBY[g.id] = g));
+      GAMES.forEach((g) => {
+        GBY[g.id] = g;
+        const t = window.GART && GART.THEME[g.id];
+        if (t) { g.color = t[0]; g.color2 = t[1]; } else g.color2 = g.color;
+      });
     }
     return GAMES;
   }
   let gs = null; // the open game: { g, st, fresh }
+
+  const gIcon = (g, cls = "") => (window.GART && GART.has(g.id) ? GART.icon(g.id, cls) : `<span class="gart-emoji">${g.icon}</span>`);
+  const gVars = (g) => `--c:${g.color};--c2:${g.color2 || g.color}`;
+  function levelInfo(g) {
+    const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
+    const clearedN = Object.keys(lst.cleared).filter((k) => +k <= maxL).length;
+    return { lst, maxL, clearedN, pct: Math.round((clearedN / maxL) * 100) };
+  }
+  /* Poster tile: gradient art panel with the game's icon, then name and level progress. */
+  function posterTile(g, i = 0, compact = false) {
+    const { lst, maxL, clearedN, pct } = levelInfo(g);
+    const s = S.games[g.id];
+    const meta = g.link ? `${solvedCount()}/${N} solved` : g.total ? `${g.total} questions` : "New puzzle every play";
+    const badge = clearedN >= maxL ? `<span class="gp-badge done">${svg("crown")} All clear</span>`
+      : !g.link && !(s && s.plays) ? `<span class="gp-badge new">New</span>` : "";
+    return `<button class="gp-tile ${compact ? "compact" : ""}" style="${gVars(g)};--i:${i}" data-act="levels" data-id="${g.id}">
+      <span class="gp-art">
+        <span class="gp-glow"></span>
+        <span class="gp-spark s1"></span><span class="gp-spark s2"></span><span class="gp-spark s3"></span>
+        ${gIcon(g, "gp-icon")}
+        ${badge}
+      </span>
+      <span class="gp-body">
+        <b class="gp-name">${esc(g.name)}</b>
+        ${compact ? "" : `<small class="gp-sub">${esc(meta)}</small>`}
+        <span class="gp-prog"><i style="width:${Math.max(pct, 3)}%"></i></span>
+        <span class="gp-lvl">Level ${Math.min(lst.unlocked, maxL)}<span> of ${maxL}</span></span>
+      </span>
+    </button>`;
+  }
 
   function gameStat(g) {
     if (g.link) return `${solvedCount()}/${N} cases`;
@@ -572,98 +593,135 @@
   function viewArcade() {
     const all = games();
     const played = all.filter((g) => !g.link && S.games[g.id] && S.games[g.id].plays).length;
+    const totalLevels = all.reduce((n, g) => n + (g.levels ? g.levels.length : 0), 0);
+    let idx = 0;
     const sections = GROUPS.map(([k, name, sub]) => {
-      const cards = all.filter((g) => g.group === k).map((g) => {
-        const lst = levelState(g.id), maxL = g.levels ? g.levels.length : 6;
-        return `<button class="g-tile" style="--c:${g.color}" data-act="levels" data-id="${g.id}">
-          <span class="g-ico">${g.icon}</span>
-          <span class="g-txt"><b>${esc(g.name)}</b><small>${esc(g.sub)}</small><em>${lst.unlocked}/${maxL} levels unlocked · ${gameStat(g)}</em></span>
-          ${svg("arrow")}
-        </button>`;
-      }).join("");
-      return `<div class="section-head arc-head"><h3 class="h-section">${name}</h3><small>${sub}</small></div><div class="g-tiles">${cards}</div>`;
+      const list = all.filter((g) => g.group === k);
+      const cards = list.map((g) => posterTile(g, idx++)).join("");
+      return `<section class="arc-sec">
+        <div class="arc-sec-head"><h3>${name}</h3><span>${sub}</span></div>
+        <div class="gp-grid">${cards}</div>
+      </section>`;
     }).join("");
-    return `<div class="view">
-      <div class="eyebrow" style="margin-top:6px">Arcade</div>
-      <h1 class="h-display" style="margin:4px 0 4px">Games</h1>
-      <p class="muted" style="margin:0">${all.length} games · ${played} tried · tap any game to pick a level</p>
+    return `<div class="view arcade-view">
+      <header class="arc-hero">
+        <h1>Games</h1>
+        <p>${all.length} games and ${totalLevels} levels. ${played ? `You've tried ${played}.` : "Pick one and start at Level 1."}</p>
+        <div class="arc-stats">
+          <span><b>${all.length}</b>games</span>
+          <span><b>${totalLevels}</b>levels</span>
+          <span><b>${S.xp.toLocaleString()}</b>XP</span>
+        </div>
+      </header>
       ${sections}
+    </div>`;
+  }
+
+  /* Level map: nodes wind down the screen along a dashed road, grouped by difficulty tier. */
+  function levelMap(g, lvls, lst) {
+    const W = 320, ROW = 104, TIER_GAP = 64;
+    let y = 70, prevD = null;
+    const pts = [], tiers = [];
+    lvls.forEach((L, i) => {
+      if (prevD !== null && L.d !== prevD) { tiers.push({ y: y - ROW / 2 + TIER_GAP / 2, d: L.d, name: L.tier || DIFF[L.d] }); y += TIER_GAP; }
+      prevD = L.d;
+      const x = 50 + 30 * Math.sin(i * 0.95);
+      pts.push({ x, y, L });
+      y += ROW;
+    });
+    const H = y - ROW + 80;
+    let d = "";
+    pts.forEach((p, i) => {
+      const px = (p.x / 100) * W;
+      if (!i) { d += `M${px.toFixed(1)} ${p.y}`; return; }
+      const q = pts[i - 1], qx = (q.x / 100) * W, mid = (p.y - q.y) / 2;
+      d += ` C${qx.toFixed(1)} ${q.y + mid} ${px.toFixed(1)} ${p.y - mid} ${px.toFixed(1)} ${p.y}`;
+    });
+    const doneTo = pts.findIndex((p) => p.L.level >= lst.unlocked);
+    const doneLen = doneTo <= 0 ? 0 : doneTo;
+    // A second, solid path traces the road up to the current level.
+    const solid = d.split(" C").slice(0, doneLen + 1).join(" C");
+    const nodes = pts.map((p, i) => {
+      const L = p.L;
+      const unlocked = L.level <= lst.unlocked;
+      const cl = lst.cleared[L.level];
+      const current = unlocked && L.level === lst.unlocked && !cl;
+      const side = p.x >= 50 ? "left" : "right";
+      let stars = "";
+      if (cl && g.rounds && cl.best != null) {
+        const n = cl.best >= g.rounds ? 3 : cl.best >= g.rounds - 1 ? 2 : 1;
+        stars = `<span class="lm-stars">${[1, 2, 3].map((k) => `<i class="${k <= n ? "on" : ""}">${svg("star")}</i>`).join("")}</span>`;
+      } else if (cl) stars = `<span class="lm-stars"><i class="on">${svg("check")}</i></span>`;
+      let sub = L.sub || "";
+      if (g.id === "detective") {
+        const b = detLevelCases(L.level);
+        sub = `${b.filter((c) => S.solved[c.id]).length}/${b.length} solved`;
+      }
+      const label = `<span class="lm-label ${side}"><b>${esc(L.name)}</b><small>${esc(sub)}</small></span>`;
+      const style = `left:${p.x}%;top:${p.y}px;--i:${i}`;
+      if (!unlocked) {
+        const req = L.req || `Clear Level ${L.level - 1} to unlock`;
+        return `<button class="lm-node locked d${L.d}" style="${style}" data-act="lockedlvl" data-lvl="${L.level}" data-req="${esc(req)}" aria-label="Level ${L.level}, locked">
+          <span class="lm-disc">${svg("lock")}</span>${label}</button>`;
+      }
+      return `<button class="lm-node ${cl ? "cleared" : ""} ${current ? "current" : ""} d${L.d}" style="${style}" data-act="playlvl" data-id="${g.id}" data-lvl="${L.level}" aria-label="Play level ${L.level}">
+        ${current ? `<span class="lm-flag">Play</span><span class="lm-ring"></span><span class="lm-ring r2"></span>` : ""}
+        <span class="lm-disc"><b>${L.level}</b></span>${stars}${label}</button>`;
+    }).join("");
+    const tierEls = tiers.map((t) => `<div class="lm-tier d${t.d}" style="top:${t.y}px"><span>${esc(t.name)}</span><em>${DIFF[t.d]}</em></div>`).join("");
+    return `<div class="lmap" style="height:${H}px">
+      <svg class="lm-road" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <path class="lm-road-bed" d="${d}"/>
+        <path class="lm-road-dash" d="${d}"/>
+        ${doneLen ? `<path class="lm-road-done" d="${solid}"/>` : ""}
+      </svg>
+      ${tierEls}
+      ${nodes}
     </div>`;
   }
 
   function viewLevels() {
     const g = (games(), GBY[ui.levelGameId]);
     if (!g) return viewHome();
-    const grp = GROUPS.find((x) => x[0] === g.group);
     const lst = levelState(g.id);
     const lvls = g.levels || [{ level: 1, name: "Standard", d: 1, xp: 50, sub: g.sub, req: "" }];
-    const maxL = lvls.length;
-    const clearedN = Object.keys(lst.cleared).length;
-    const isQuiz = ["songs", "emoji", "dialogues", "plots", "truths", "odd"].includes(g.id);
+    const { maxL, clearedN, pct } = levelInfo(g);
+    const isQuiz = !!g.rounds;
     const canAI = !!(navigator.onLine && window.AI && AI.ready());
-
     const srcToggle = isQuiz && canAI
-      ? `<div class="seg" style="grid-template-columns:1fr 1fr;margin:12px 0 0">
-          <button class="${ui.levelSrc === "curated" ? "is-on" : ""}" data-act="lvlsrc" data-v="curated">Curated classics</button>
-          <button class="${ui.levelSrc === "ai" ? "is-on" : ""}" data-act="lvlsrc" data-v="ai">✨ Fresh Gemini AI</button>
+      ? `<div class="seg lvl-src">
+          <button class="${ui.levelSrc === "curated" ? "is-on" : ""}" data-act="lvlsrc" data-v="curated">Curated questions</button>
+          <button class="${ui.levelSrc === "ai" ? "is-on" : ""}" data-act="lvlsrc" data-v="ai">Fresh from Gemini</button>
         </div>` : "";
-
-    const cards = lvls.map((L) => {
-      const unlocked = L.level <= lst.unlocked;
-      const cleared = !!lst.cleared[L.level];
-      const nextUp = unlocked && L.level === lst.unlocked && !cleared;
-      let sub = L.sub;
-      if (g.id === "detective") {
-        const b = detLevelCases(L.level);
-        const solvedB = b.filter((c) => S.solved[c.id]).length;
-        sub = `${DIFF[L.d]} · ${solvedB}/${b.length} solved`;
-      }
-      if (unlocked) {
-        return `<button class="lvl-card unlocked ${cleared ? "cleared" : ""} ${nextUp ? "next" : ""}" style="--c:${g.color}" data-act="playlvl" data-id="${g.id}" data-lvl="${L.level}">
-          <div class="lvl-top">
-            <span class="lvl-num">Level ${L.level}</span>
-            <span class="lvl-pill ${cleared ? "ok" : nextUp ? "go" : ""}">${cleared ? "✓ Cleared" : nextUp ? "▶ Current" : "Unlocked"}</span>
-          </div>
-          <div class="lvl-name">${esc(L.name)}</div>
-          <div class="lvl-sub">${esc(sub)}</div>
-          <div class="lvl-foot"><span class="xp-tag">${L.xp ? `+${L.xp} XP` : "Play"}</span><span class="lvl-go">Play →</span></div>
-        </button>`;
-      }
-      const req = L.req || `Clear Level ${L.level - 1} to unlock`;
-      return `<button class="lvl-card locked" data-act="lockedlvl" data-lvl="${L.level}" data-req="${esc(req)}">
-        <div class="lvl-top">
-          <span class="lvl-num">Level ${L.level}</span>
-          <span class="lvl-pill lock">🔒 Locked</span>
-        </div>
-        <div class="lvl-name">${esc(L.name)}</div>
-        <div class="lvl-sub">${esc(sub)}</div>
-        <div class="lvl-foot"><span class="lvl-req">🔒 ${esc(req)}</span></div>
-      </button>`;
-    }).join("");
-
-    return `<div class="view" style="--c:${g.color}">
+    const third = g.link ? `<span><b>${N}</b>cases</span>` : g.total ? `<span><b>${g.total}</b>questions</span>` : `<span><b>∞</b>puzzles</span>`;
+    const endless = g.endless ? `<button class="endless-card" data-act="playendless" data-id="${g.id}">
+        <span class="ec-ico">${svg("inf")}</span>
+        <span class="ec-txt"><b>Endless run</b><small>Easy to Hard, non-stop. Three misses and it's over.</small></span>
+        <span class="ec-go">${svg("arrow")}</span>
+      </button>` : "";
+    return `<div class="view levels-view" style="${gVars(g)}">
       <div class="play-top">
         <button class="icon-btn" data-act="lvlback" aria-label="Back">${svg("back")}</button>
-        <div class="mid"><div class="eyebrow">${grp ? grp[1] : "Arcade"}</div><div style="font-weight:700;font-size:14px">${g.icon} ${esc(g.name)}</div></div>
-        <button class="icon-btn" data-act="lvlhelp" aria-label="How to play" style="font-family:var(--serif);font-weight:800;font-size:18px;color:var(--gold)">?</button>
+        <div class="mid"><div style="font-weight:700;font-size:15px">${esc(g.name)}</div></div>
+        <button class="icon-btn help-btn" data-act="lvlhelp" aria-label="How to play">?</button>
       </div>
-
-      <div class="lvl-hero">
-        <div class="lvl-hero-head">
-          <span class="g-ico" style="--c:${g.color}">${g.icon}</span>
-          <div>
-            <h2>${esc(g.name)}</h2>
-            <p class="muted" style="margin:2px 0 0;font-size:13px">${esc(g.sub)}</p>
-          </div>
+      <header class="lvl-banner">
+        <span class="lb-art">${gIcon(g, "lb-icon")}<span class="gp-spark s1"></span><span class="gp-spark s2"></span><span class="gp-spark s3"></span></span>
+        <div class="lb-txt">
+          <h2>${esc(g.name)}</h2>
+          <p>${esc(g.sub)}</p>
         </div>
-        <div class="xpbar" style="margin-top:12px"><i style="width:${Math.round((clearedN / maxL) * 100)}%"></i></div>
-        <div class="rank-meta" style="margin-top:6px"><span><b>${lst.unlocked}/${maxL}</b> levels unlocked</span><span><b>${clearedN}/${maxL}</b> cleared</span></div>
-        ${srcToggle}
-        ${g.link ? `<button class="btn btn-ghost btn-sm btn-block" style="margin-top:12px" data-tab="cases">${svg("folder")} Browse all ${N} Case Files</button>` : ""}
-      </div>
-
-      <div class="section-head" style="margin-top:18px"><h3 class="h-section">Levels</h3><span class="muted" style="font-size:12px">Tap unlocked levels to play</span></div>
-      <div class="lvl-grid">${cards}</div>
+        <div class="lb-stats">
+          <span><b>${maxL}</b>levels</span>
+          <span><b>${clearedN}</b>cleared</span>
+          ${third}
+        </div>
+        <div class="lb-prog" aria-label="${pct}% cleared"><i style="width:${Math.max(pct, 2)}%"></i></div>
+      </header>
+      ${srcToggle}
+      ${endless}
+      ${g.link ? `<button class="btn btn-ghost btn-sm btn-block" style="margin-top:12px" data-tab="cases">${svg("folder")} Browse all ${N} case files</button>` : ""}
+      ${levelMap(g, lvls, lst)}
     </div>`;
   }
 
@@ -792,6 +850,12 @@
     haptic(8);
     render();
     app.scrollTop = 0;
+    // Bring the current level into view on long maps.
+    const cur = $(".lm-node.current", app);
+    if (cur && cur.offsetTop > app.clientHeight * 0.5) {
+      const map = $(".lmap", app);
+      app.scrollTo({ top: map.offsetTop + cur.offsetTop - app.clientHeight * 0.45, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }
   }
   function startDetectiveLevel(lvl) {
     const lst = levelState("detective");
@@ -832,10 +896,10 @@
     const g = gs.g, grp = GROUPS.find((x) => x[0] === g.group);
     let body;
     try { body = g.render(gs.st); } catch (e) { console.error(e); body = `<div class="g-msg warn">Something went wrong in this game. Try “Play again”.</div><button class="btn btn-gold btn-block" data-g="again">Play again</button>`; }
-    app.innerHTML = `<div class="view game-view ${gs.fresh ? "" : "still"}" style="--c:${g.color}">
+    app.innerHTML = `<div class="view game-view ${gs.fresh ? "" : "still"}" style="${gVars(g)}">
       <div class="play-top">
         <button class="icon-btn" data-act="gexit" aria-label="Back">${svg("back")}</button>
-        <div class="mid"><div class="eyebrow">${grp ? grp[1] : "Arcade"}</div><div style="font-weight:700;font-size:14px">${g.icon} ${esc(g.name)}</div></div>
+        <div class="mid game-title">${gIcon(g, "gt-icon")}<div style="font-weight:700;font-size:14px">${esc(g.name)}</div></div>
         <button class="icon-btn" data-act="ghelp" aria-label="How to play">?</button>
       </div>
       ${body}
@@ -857,7 +921,7 @@
     if (!g) return;
     openOverlay(`<div class="sheet">
       <div class="grabber"></div>
-      <h2 class="h-display" style="font-size:24px;margin-bottom:14px">${g.icon} ${esc(g.name)}</h2>
+      <div class="help-head" style="${gVars(g)}"><span class="help-art">${gIcon(g)}</span><h2 class="h-display" style="font-size:22px">${esc(g.name)}</h2></div>
       <div class="settings">${(g.how || []).map((h, i) => `<div class="set-row"><span><small style="color:var(--gold);font-weight:700">Step ${i + 1}</small>${esc(h)}</span></div>`).join("")}</div>
       <button class="btn btn-gold btn-block" style="margin-top:16px" data-act="close">Got it</button>
     </div>`);
@@ -865,7 +929,7 @@
   function gameAct(el) {
     if (!gs) return;
     const a = el.dataset.g;
-    if (a === "again") { startGame(gs.g.id, gs.st.level || 1, { src: gs.st.src }); return; }
+    if (a === "again") { startGame(gs.g.id, gs.st.level || 1, { src: gs.st.src, endless: !!gs.st.endless }); return; }
     if (a === "nextlvl") { startGame(gs.g.id, +el.dataset.lvl || ((gs.st.level || 1) + 1), { src: gs.st.src }); return; }
     if (a === "levels") {
       if (ui.gameReturnTo === "levels") history.back();
@@ -1362,12 +1426,13 @@
       case "playdet": startDetectiveLevel(+el.dataset.lvl || 1); break;
       case "levels": openLevels(el.dataset.id); break;
       case "playlvl": startGame(el.dataset.id, +el.dataset.lvl || 1, { src: ui.levelSrc }); break;
+      case "playendless": startGame(el.dataset.id, 1, { endless: true }); break;
       case "lockedlvl":
         el.classList.remove("shake");
         void el.offsetWidth;
         el.classList.add("shake");
         haptic([20, 30, 20]);
-        toast("🔒 " + (el.dataset.req || "Complete the previous level to unlock"));
+        toast(el.dataset.req || "Complete the previous level to unlock");
         break;
       case "lvlsrc": SFX.tap(); ui.levelSrc = el.dataset.v || "curated"; render(); break;
       case "lvlhelp": gameHelp((games(), GBY[ui.levelGameId])); break;

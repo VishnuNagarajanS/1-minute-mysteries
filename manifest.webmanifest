@@ -6,8 +6,8 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0b0a0d",
-  "theme_color": "#0b0a0d",
+  "background_color": "#0f0819",
+  "theme_color": "#0f0819",
   "categories": ["games", "puzzle", "entertainment"],
   "icons": [
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },

@@ -31,6 +31,8 @@ The **Games** tab holds 14 games, and every win earns rank XP:
 - **Word, Number & Logic Duels:** 4-Letter Word Ladder (you and the app take turns), 1–100 Number Duel, 20 Questions with Tamil stars (typed free-form actor & custom Yes/No questions online via Gemini inside 20 questions, or offline preset list), 5-Letter Wordle, 4-Digit Code Breaker (either side sets the code)
 - **Cinema, Trivia & Brainteasers:** Tamil Cinema Connection (typed free-text connection paths verified by Gemini online, or offline film reel), Plots Badly Explained (Easy/Moderate/Hard), 2 Truths & 1 Lie (Easy/Moderate/Hard), Odd One Out (Easy/Moderate/Hard), 1-Minute Detective Mysteries (opens the cases), Tamil Movie Atlas Chain
 
+**Levels grow with the question bank.** Each quiz game cuts every difficulty tier into separate sets of about 6 questions, one set per level, so adding questions automatically adds levels (Emoji has 14, Plots 17, Detective cases 19). Levels are shown as a map you unlock one stop at a time, and each cleared level earns up to 3 stars. Quiz games also have an **Endless run**: questions keep coming from Easy to Hard until you miss three. Word, number and logic duels keep 6 difficulty levels, and every play is a fresh puzzle.
+
 Duels use a fair-play seal (number × 13 + 7) that you can check after the reveal. To add content, edit the data in `js/games/data-cine.js` (songs, emojis, dialogues, plots, truths, odd-one-out, stars, films, Atlas titles) or `js/games/data-words.js` (word lists). The game logic is in `js/games/arcade.js`. Extra questions live in `js/games/data-more.js`. Within a game, a question doesn't repeat until you've seen the whole bank.
 
 ## Typed answers with Google Gemini (online mode)
