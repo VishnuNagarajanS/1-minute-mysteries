@@ -12,7 +12,7 @@
 window.AI = (function () {
   "use strict";
   const LS = "mm.gemini";
-  const DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-flash-latest"];
+  const DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash"];
   const ENDPOINT = (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
   let proxy = false; // true once api/judge answers the ping
 
@@ -78,18 +78,39 @@ window.AI = (function () {
     try { return await promiseFn(ctl.signal); } finally { clearTimeout(t); }
   }
 
+  /* Keep the model's thinking short: answer checking is a quick judgement. */
+  function thinking(m) {
+    if (/gemini-2\.5-flash/.test(m)) return { thinkingBudget: 0 };
+    if (/gemini-(3|flash-latest)/.test(m)) return { thinkingLevel: "low" };
+    return null;
+  }
+  function request(m, key, prompt, withThinking) {
+    const generationConfig = { temperature: 0, responseMimeType: "application/json" };
+    const t = withThinking && thinking(m);
+    if (t) generationConfig.thinkingConfig = t;
+    return withTimeout((signal) => fetch(ENDPOINT(m), {
+      method: "POST", signal,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig }),
+    }), 15000);
+  }
+
   async function direct(prompt, c) {
     const models = c.model ? [c.model] : DEFAULT_MODELS;
     let lastErr;
     for (const m of models) {
-      const r = await withTimeout((signal) => fetch(ENDPOINT(m), {
-        method: "POST", signal,
-        headers: { "Content-Type": "application/json", "x-goog-api-key": c.key },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0, responseMimeType: "application/json" },
-        }),
-      }), 20000);
+      let r;
+      try {
+        r = await request(m, c.key, prompt, true);
+        // A model that doesn't support the thinking setting: retry without it.
+        if (r.status === 400 && thinking(m)) {
+          const body = await r.clone().text();
+          if (/thinking/i.test(body)) r = await request(m, c.key, prompt, false);
+        }
+      } catch (e) {
+        lastErr = new Error(e && e.name === "AbortError" ? "Gemini took too long" : "Couldn't reach Gemini");
+        continue;
+      }
       if (r.status === 404) { lastErr = new Error(`Model ${m} not found`); continue; }
       if (r.status === 400 || r.status === 401 || r.status === 403) throw Object.assign(new Error("Gemini rejected the API key"), { code: "key" });
       if (r.status === 429) throw Object.assign(new Error("Gemini rate limit reached. Try again in a minute."), { code: "rate" });
@@ -105,8 +126,8 @@ window.AI = (function () {
     const r = await withTimeout((signal) => fetch("api/judge", {
       method: "POST", signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: p.kind, question: p.question, answer: p.answer, extra: p.extra, context: p.context, guess: p.guess }),
-    }), 20000);
-    if (!r.ok) throw new Error(`Server error ${r.status}`);
+    }), 28000);
+    if (!r.ok) { let msg = `Server error ${r.status}`; try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) { /* not JSON */ } throw new Error(msg); }
     const j = await r.json();
     if (!["correct", "close", "wrong"].includes(j.verdict)) throw new Error("Unreadable reply from server");
     return { verdict: j.verdict, feedback: String(j.feedback || "").slice(0, 240) };
